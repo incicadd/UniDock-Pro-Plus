@@ -31,6 +31,7 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
      `conda install -c anaconda libboost`.
 
    * **libarchive** (for `--ligand_archive`): `sudo apt install libarchive-dev` (Debian/Ubuntu) or `sudo dnf install libarchive-devel` (RHEL/Fedora).
+     Without root access, point CMake at another copy (e.g. from conda) with `-DLibArchive_INCLUDE_DIR=<dir containing archive.h> -DLibArchive_LIBRARY=<path to libarchive.so>`.
      To build without it, add `-DUDP_WITH_LIBARCHIVE=OFF` to the `cmake -B build` command.
 
 2. **Clone the repository**
@@ -47,6 +48,9 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
    cmake --build build -j4
    ```
 
+   With **CUDA 13 or newer**, add `-DCMAKE_CUDA_STANDARD=17` to the `cmake -B build` command (CUDA 13 requires C++17 for device code).
+   To build only for your own GPU, add e.g. `-DCMAKE_CUDA_ARCHITECTURES=120` (RTX 50 series); this shortens compile time.
+
 The main binary `udp` will be generated under `build/`.
 
 ---
@@ -55,23 +59,38 @@ The main binary `udp` will be generated under `build/`.
 
 Run `./udp --help` for the full set of options. Minimal, reproducible examples are shown below.
 
-> **Required option — `--search_mode`.**
-> You **must** explicitly set `--search_mode` to one of `fast`, `balance`, or `detail`. Leaving it unset is currently **unsupported** and may lead to **incorrect or unstable behavior**.
+> **Always set `--search_mode`** to one of `fast`, `balance`, or `detail` (exhaustiveness 128 / 384 / 512 with 20 / 40 / 40 search steps).
+> For batch inputs, leaving it unset (and not giving `--exhaustiveness`) falls back to `balance`. For single-ligand docking (`--ligand`) there is no fallback: unset gives exhaustiveness 8 with heuristic step counts, which is not a tested configuration.
 
 ### Input expectations
 
 * **Receptor:** `.pdbqt`
-* **Ligands:** Three input methods are supported:
-  * A text file (`--ligand_index`) listing `.pdbqt` paths, one per line
-  * A directory (`--ligand_dir`) containing `.pdbqt` files
+* **Ligands (batch):** Three batch input methods are supported:
+  * A text file (`--ligand_index`) listing `.pdbqt` paths, one per line (paths must not contain spaces)
+  * A directory (`--ligand_dir`) containing `.pdbqt` files (not searched recursively)
   * One or more archives (`--ligand_archive`) of `.pdbqt` files: `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`, `.tar.zst`, `.zip`, ... (see below)
+
+  Ligands that fail to parse, or exceed 150 atoms or 48 torsions, are reported and skipped.
+* **Ligand (single):** `--ligand lig.pdbqt`, optionally with `--out poses.pdbqt` (default: `lig_out.pdbqt` next to the input). Cannot be combined with batch inputs.
 * **Reference ligand(s) (for similarity searching or hybrid docking):**
   * Single reference: `--reference_ligand ref.pdbqt`
   * Multiple references (ensemble): `--reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt` (space-separated)
 * **Search box:** `--center_{x,y,z}` and `--size_{x,y,z}` in Å
-* **Output directory (optional):** `--dir <path>`
+* **Output directory:** `--dir <path>`, required for batch inputs (created if missing). Each ligand's poses are written to `<dir>/<ligand name>_out.pdbqt`.
 
 ### Classical docking
+
+A single ligand:
+
+```bash
+./udp \
+  --receptor rec.pdbqt \
+  --ligand lig.pdbqt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode balance \
+  --out lig_out.pdbqt
+```
 
 Using a ligand index file:
 
@@ -124,6 +143,13 @@ For large screens, `--top_n N` keeps output files only for the N best-scoring li
 * A ligand's file is written as soon as it enters the current top N, and deleted when better ligands push it out, so the output directory never holds more than N result files.
 * At the end of the run, `<dir>/top_n_hits.tsv` lists the kept hits, best first (`rank`, `score`, `file`).
 * If a run is interrupted, the directory holds the top N found so far, but `top_n_hits.tsv` is only written when the run completes.
+
+### Performance and GPU memory
+
+* udp docks ligands in batches sized to fill the GPU: by default each batch uses up to 95% of the GPU memory that is free when the run starts.
+* `--max_gpu_memory <MiB>` caps the memory used for batches, e.g. `--max_gpu_memory 8000` to leave room for other GPU jobs. Values above the free memory are capped with a warning. udp prints `Using up to N MiB of GPU memory for docking batches` at the start of a run.
+* For the best throughput, run **one udp process per GPU** with all GPU memory. Running several udp processes on the same GPU is slower, because batches get smaller and each process repeats the setup work.
+* CPU-side work (ligand parsing and setup, pose refinement and rescoring) uses all CPU cores via OpenMP. Use `OMP_NUM_THREADS=<n>` to limit the number of threads.
 
 ### Ligand similarity searching
 
