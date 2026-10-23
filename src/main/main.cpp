@@ -1037,8 +1037,10 @@ bug reporting, license agreements, and more information.      \n";
                 v.write_pose(out_name);
                 v.show_score(energies);
             } else {
-                // search one ligand on GPU
+                // search one ligand on GPU; global_search_gpu works on m_model_gpu, which
+                // set_ligand_from_object (used above for maps/score/local_only) does not fill
                 v.enable_gpu();
+                v.set_ligand_from_object_gpu(ligands);
                 v.global_search_gpu(exhaustiveness, num_modes, min_rmsd, max_evals,
                                     max_step, 1, (unsigned long long)seed,
                                     refine_step, local_only, true);
