@@ -54,7 +54,7 @@ add_compile_definitions(VERSION="v${PROJECT_VERSION}")
 # >>>>>> Dependencies Begin
 include(FetchContent)
 
-# OpenMP only required in main.cpp
+# OpenMP is used in main.cpp and in vina.cpp (ligand setup, pose refinement)
 
 # >>> OpenMP
 find_package(OpenMP REQUIRED)
@@ -128,6 +128,7 @@ add_library(
   src/lib/vina.cpp
 )
 target_include_directories(lib PUBLIC src/lib src/cuda)
+target_link_libraries(lib PUBLIC OpenMP::OpenMP_CXX)
 
 if(UDP_WITH_LIBARCHIVE)
   # Separate target so only this file sees the libarchive include directory

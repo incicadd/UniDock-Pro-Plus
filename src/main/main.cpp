@@ -1132,7 +1132,17 @@ bug reporting, license agreements, and more information.      \n";
                 cudaMemGetInfo(&avail, &total);
                 printf("Available Memory = %dMiB   Total Memory = %dMiB\n",
                        int(avail / 1024 / 1024), int(total / 1024 / 1024));
-                max_gpu_memory = avail / 1024 / 1024 * 0.95;  // leave 5%
+                int usable_gpu_memory = avail / 1024 / 1024 * 0.95;  // leave 5%
+                if (max_gpu_memory > usable_gpu_memory) {
+                    std::cerr << "WARNING: --max_gpu_memory " << max_gpu_memory
+                              << " MiB exceeds the usable GPU memory; using "
+                              << usable_gpu_memory << " MiB.\n";
+                }
+                // --max_gpu_memory (MiB) caps the batch size, e.g. to share the GPU between
+                // several udp processes; 0 means use all available memory
+                if (max_gpu_memory <= 0 || max_gpu_memory > usable_gpu_memory)
+                    max_gpu_memory = usable_gpu_memory;
+                printf("Using up to %d MiB of GPU memory for docking batches\n", max_gpu_memory);
             }
 
             if (max_gpu_memory > 0 && max_gpu_memory < max_memory) {

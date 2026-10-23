@@ -1372,11 +1372,6 @@ void Vina::global_search_gpu(const int exhaustiveness, const int n_poses, const 
     }
 
 
-    double e = 0;
-    double intramolecular_energy = 0;
-    const vec authentic_v(1000, 1000, 1000);
-    model best_model;
-    boost::optional<model> ref;
     std::vector<output_container> poses_gpu;
     output_container poses;  // temp output_container
     std::stringstream sstm;
@@ -1429,123 +1424,145 @@ void Vina::global_search_gpu(const int exhaustiveness, const int n_poses, const 
     done(m_verbosity, 1);
 
     // Docking post-processing and rescoring
+    refine_and_score_poses_gpu(poses_gpu, num_of_ligands, min_rmsd, refine_step);
+}
+
+// Docking post-processing for a GPU batch: for each ligand, remove redundant poses, refine them
+// against explicit receptor atoms (non_cache), rescore and compute RMSDs to the best pose.
+// Ligands are independent, so they are processed in parallel. m_non_cache is only read here;
+// refinement changes the slope, so each thread refines with its own copy.
+void Vina::refine_and_score_poses_gpu(std::vector<output_container>& poses_gpu,
+                                      int num_of_ligands, double min_rmsd, int refine_step) {
+    const vec authentic_v(1000, 1000, 1000);
+    const fl slope = 1e6;
     m_poses_gpu.resize(num_of_ligands);
-    non_cache m_non_cache_tmp = m_non_cache;
+    // Console output per ligand, printed in ligand order after the parallel loop
+    std::vector<std::string> reports(num_of_ligands);
+    std::vector<std::string> warnings(num_of_ligands);
 
-    for (int l = 0; l < num_of_ligands; ++l) {
-        DEBUG_PRINTF("num_output_poses before remove=%lu\n", poses_gpu[l].size());
-        poses = remove_redundant(poses_gpu[l], min_rmsd);
-        DEBUG_PRINTF("num_output_poses=%lu\n", poses.size());
+    // With verbosity > 1, show_score() prints from inside the loop, so stay serial
+#pragma omp parallel if (m_verbosity <= 1)
+    {
+        non_cache nc = m_non_cache;
+#pragma omp for schedule(dynamic)
+        for (int l = 0; l < num_of_ligands; ++l) {
+            std::ostringstream report;
+            std::ostringstream warning;
+            double intramolecular_energy = 0;
+            DEBUG_PRINTF("num_output_poses before remove=%lu\n", poses_gpu[l].size());
+            output_container poses = remove_redundant(poses_gpu[l], min_rmsd);
+            DEBUG_PRINTF("num_output_poses=%lu\n", poses.size());
 
-        if (!poses.empty()) {
-            DEBUG_PRINTF("energy=%lf\n", poses[0].e);
-            DEBUG_PRINTF("vina: poses not empty, poses.size()=%lu\n", poses.size());
-            // For the Vina scoring function, we take the intramolecular energy from the best pose
-            // the order must not change because of non-decreasing g (see paper), but we'll re-sort
-            // in case g is non strictly increasing
-            if (m_sf_choice == SF_VINA || m_sf_choice == SF_VINARDO) {
-                // Refine poses if no_refine is false and got receptor
-                if (!m_no_refine & m_receptor_initialized) {
-                    change g(m_model_gpu[l].get_size());
-                    quasi_newton quasi_newton_par;
-                    const vec authentic_v(1000, 1000, 1000);
-                    int evalcount = 0;
-                    const fl slope = 1e6;
-                    m_non_cache = m_non_cache_tmp;
-                    m_non_cache.slope = slope;
-                    quasi_newton_par.max_steps
-                        = unsigned((25 + m_model_gpu[l].num_movable_atoms()) / 3);
-                    VINA_FOR_IN(i, poses) {
-                        // DEBUG_PRINTF("poses i score=%lf\n", poses[i].e);
-                        const fl slope_orig = m_non_cache.slope;
-                        VINA_FOR(p, refine_step) {
-                            m_non_cache.slope = 100 * std::pow(10.0, 2.0 * p);
-                            quasi_newton_par(m_model_gpu[l], m_precalculated_byatom_gpu[l],
-                                             m_non_cache, poses[i], g, authentic_v, evalcount);
-                            if (m_non_cache.within(m_model_gpu[l])) break;
+            if (!poses.empty()) {
+                // For the Vina scoring function, we take the intramolecular energy from the best
+                // pose the order must not change because of non-decreasing g (see paper), but
+                // we'll re-sort in case g is non strictly increasing
+                if (m_sf_choice == SF_VINA || m_sf_choice == SF_VINARDO) {
+                    // Refine poses if no_refine is false and got receptor
+                    if (!m_no_refine & m_receptor_initialized) {
+                        change g(m_model_gpu[l].get_size());
+                        quasi_newton quasi_newton_par;
+                        int evalcount = 0;
+                        nc.slope = slope;
+                        quasi_newton_par.max_steps
+                            = unsigned((25 + m_model_gpu[l].num_movable_atoms()) / 3);
+                        VINA_FOR_IN(i, poses) {
+                            VINA_FOR(p, refine_step) {
+                                nc.slope = 100 * std::pow(10.0, 2.0 * p);
+                                quasi_newton_par(m_model_gpu[l], m_precalculated_byatom_gpu[l], nc,
+                                                 poses[i], g, authentic_v, evalcount);
+                                if (nc.within(m_model_gpu[l])) break;
+                            }
+                            poses[i].coords = m_model_gpu[l].get_heavy_atom_movable_coords();
+                            if (!nc.within(m_model_gpu[l])) poses[i].e = max_fl;
+                            nc.slope = slope;
                         }
-                        poses[i].coords = m_model_gpu[l].get_heavy_atom_movable_coords();
-                        if (!m_non_cache.within(m_model_gpu[l])) poses[i].e = max_fl;
-                        m_non_cache.slope = slope;
+                    }
+                    poses.sort();
+                    // probably for bug very negative score
+                    m_model_gpu[l].set(poses[0].c);
+
+                    if (m_no_refine || !m_receptor_initialized)
+                        intramolecular_energy = m_model_gpu[l].eval_intramolecular(
+                            m_precalculated_byatom_gpu[l], m_grid, authentic_v);
+                    else
+                        intramolecular_energy = m_model_gpu[l].eval_intramolecular(
+                            m_precalculated_byatom_gpu[l], m_non_cache, authentic_v);
+                }
+
+                for (int i = 0; i < poses.size(); ++i) {
+                    if (m_verbosity > 1) std::cout << "ENERGY FROM SEARCH: " << poses[i].e << "\n";
+
+                    m_model_gpu[l].set(poses[i].c);
+
+                    DEBUG_PRINTF("intramolecular_energy=%f\n", intramolecular_energy);
+                    std::vector<double> energies = score_gpu(l, intramolecular_energy);
+                    // Store energy components in current pose
+                    poses[i].e = energies[0];  // specific to each scoring function
+                    poses[i].inter = energies[1] + energies[2];
+                    poses[i].intra = energies[3] + energies[4] + energies[5];
+                    poses[i].reflig_contrib = energies[8];  // reference ligand contribution
+                    poses[i].total = poses[i].inter + poses[i].intra
+                                     + poses[i].reflig_contrib;  // includes reflig_contrib
+                    poses[i].conf_independent = energies[6];      // "torsion"
+                    poses[i].unbound = energies[7];  // specific to each scoring function
+
+                    if (m_verbosity > 1) {
+                        std::cout << "FINAL ENERGY: \n";
+                        show_score(energies);
                     }
                 }
+
+                // Since pose.e contains the final energy, we have to sort them again
                 poses.sort();
-                // probably for bug very negative score
+
+                // Now compute RMSD from the best model
                 m_model_gpu[l].set(poses[0].c);
-
-                if (m_no_refine || !m_receptor_initialized)
-                    intramolecular_energy = m_model_gpu[l].eval_intramolecular(
-                        m_precalculated_byatom_gpu[l], m_grid, authentic_v);
-                else
-                    intramolecular_energy = m_model_gpu[l].eval_intramolecular(
-                        m_precalculated_byatom_gpu[l], m_non_cache, authentic_v);
-            }
-
-            for (int i = 0; i < poses.size(); ++i) {
-                if (m_verbosity > 1) std::cout << "ENERGY FROM SEARCH: " << poses[i].e << "\n";
-
-                m_model_gpu[l].set(poses[i].c);
-
-                DEBUG_PRINTF("intramolecular_energy=%f\n", intramolecular_energy);
-                std::vector<double> energies = score_gpu(l, intramolecular_energy);
-                // Store energy components in current pose
-                poses[i].e = energies[0];  // specific to each scoring function
-                poses[i].inter = energies[1] + energies[2];
-                poses[i].intra = energies[3] + energies[4] + energies[5];
-                poses[i].reflig_contrib = energies[8];  // reference ligand contribution
-                poses[i].total = poses[i].inter + poses[i].intra + poses[i].reflig_contrib;  // includes reflig_contrib
-                poses[i].conf_independent = energies[6];           // "torsion"
-                poses[i].unbound = energies[7];  // specific to each scoring function
-
-                if (m_verbosity > 1) {
-                    std::cout << "FINAL ENERGY: \n";
-                    show_score(energies);
-                }
-            }
-
-            // Since pose.e contains the final energy, we have to sort them again
-            poses.sort();
-
-            // Now compute RMSD from the best model
-            m_model_gpu[l].set(poses[0].c);
-            best_model = m_model_gpu[l];
-
-            if (m_verbosity > 0) {
-                std::cout << '\n';
-                std::cout << "mode |    score    | dist from best mode\n";
-                std::cout << "     |  (kcal/mol) | rmsd l.b.| rmsd u.b.\n";
-                std::cout << "-----+------------+----------+----------\n";
-            }
-
-            VINA_FOR_IN(i, poses) {
-                m_model_gpu[l].set(poses[i].c);
-
-                // Get RMSD between current pose and best_model
-                const model& r = ref ? ref.get() : best_model;
-                poses[i].lb = m_model_gpu[l].rmsd_lower_bound(r);
-                poses[i].ub = m_model_gpu[l].rmsd_upper_bound(r);
+                model best_model = m_model_gpu[l];
 
                 if (m_verbosity > 0) {
-                    std::cout << std::setw(4) << i + 1 << "    " << std::setw(9)
-                              << std::setprecision(4) << poses[i].total;
-                    std::cout << "  " << std::setw(9) << std::setprecision(4) << poses[i].lb;
-                    std::cout << "  " << std::setw(9) << std::setprecision(4) << poses[i].ub
-                              << "\n";
+                    report << '\n';
+                    report << "mode |    score    | dist from best mode\n";
+                    report << "     |  (kcal/mol) | rmsd l.b.| rmsd u.b.\n";
+                    report << "-----+------------+----------+----------\n";
                 }
-            }
 
-            // Clean up by putting back the best pose in model
-            m_model_gpu[l].set(poses[0].c);
-        } else {
-            std::cerr << "WARNING: Could not find any conformations completely within the search "
-                         "space.\n";
-            std::cerr << "WARNING: Check that it is large enough for all movable atoms, including "
-                         "those in the flexible side chains.\n";
-            std::cerr << "WARNING: Or could not successfully parse PDBQT input file of ligand #"
-                      << l << std::endl;
+                VINA_FOR_IN(i, poses) {
+                    m_model_gpu[l].set(poses[i].c);
+
+                    // Get RMSD between current pose and best_model
+                    poses[i].lb = m_model_gpu[l].rmsd_lower_bound(best_model);
+                    poses[i].ub = m_model_gpu[l].rmsd_upper_bound(best_model);
+
+                    if (m_verbosity > 0) {
+                        report << std::setw(4) << i + 1 << "    " << std::setw(9)
+                               << std::setprecision(4) << poses[i].total;
+                        report << "  " << std::setw(9) << std::setprecision(4) << poses[i].lb;
+                        report << "  " << std::setw(9) << std::setprecision(4) << poses[i].ub
+                               << "\n";
+                    }
+                }
+
+                // Clean up by putting back the best pose in model
+                m_model_gpu[l].set(poses[0].c);
+            } else {
+                warning << "WARNING: Could not find any conformations completely within the "
+                           "search space.\n";
+                warning << "WARNING: Check that it is large enough for all movable atoms, "
+                           "including those in the flexible side chains.\n";
+                warning << "WARNING: Or could not successfully parse PDBQT input file of ligand #"
+                        << l << std::endl;
+            }
+            // Store results in Vina object
+            m_poses_gpu[l] = poses;
+            reports[l] = report.str();
+            warnings[l] = warning.str();
         }
-        // Store results in Vina object
-        m_poses_gpu[l] = poses;
+    }
+
+    for (int l = 0; l < num_of_ligands; ++l) {
+        std::cout << reports[l];
+        std::cerr << warnings[l];
     }
 }
 
