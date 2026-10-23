@@ -2,6 +2,8 @@
 #include <iostream>
 #include <string>
 #include <vector>  // ligand paths
+#include <queue>
+#include <unordered_set>
 #include <boost/program_options.hpp>
 #include "vina.h"
 #include "utils.h"
@@ -156,6 +158,83 @@ int predict_peak_memory(int batch_size, int exhaustiveness, int all_atom2_number
 typedef std::pair<std::string, model> named_model;
 std::vector<std::string> gpu_out_name;
 
+// --top_n: keeps only the N best-scoring ligands' output files on disk. Each ligand's file is
+// written when it enters the top N and deleted when a better ligand pushes it out, so disk
+// usage stays at N files. Ranked by the mode-1 score (REMARK VINA RESULT).
+class TopNHits {
+public:
+    explicit TopNHits(size_t n) : m_n(n) {}
+
+    void offer_batch(Vina &v, const std::vector<std::string> &out_names, int num_modes,
+                     double energy_range) {
+        VINA_RANGE(i, 0, out_names.size()) {
+            const output_container &poses = v.m_poses_gpu[i];
+            if (poses.empty() || !not_max(poses[0].e)) {
+                std::cerr << "WARNING: Could not find any poses. No poses were written.\n";
+                continue;
+            }
+            offer(v, i, poses[0].total, out_names[i], num_modes, energy_range);
+        }
+    }
+
+    void write_summary(const std::string &out_dir) {
+        std::vector<Hit> hits;
+        while (!m_hits.empty()) {
+            hits.push_back(m_hits.top());
+            m_hits.pop();
+        }
+        std::reverse(hits.begin(), hits.end());  // best first
+        std::string summary = out_dir + "/top_n_hits.tsv";
+        ofile f(make_path(summary));
+        f << "rank\tscore\tfile\n";
+        VINA_RANGE(i, 0, hits.size())
+        f << i + 1 << '\t' << std::fixed << std::setprecision(3) << hits[i].score << '\t'
+          << get_filename(hits[i].path) << '\n';
+        std::cout << "Top-N: kept " << hits.size() << " of " << m_offered
+                  << " docked ligands (requested " << m_n << ")";
+        if (!hits.empty())
+            std::cout << ", scores " << std::fixed << std::setprecision(3) << hits.front().score
+                      << " to " << hits.back().score;
+        std::cout << "; ranking written to " << summary << std::endl;
+    }
+
+private:
+    struct Hit {
+        double score;
+        std::string path;
+        // Max-heap on score: the worst kept hit is on top; ties keep the earlier hit
+        bool operator<(const Hit &o) const { return score < o.score; }
+    };
+
+    void offer(Vina &v, int ligand_id, double score, const std::string &path, int num_modes,
+               double energy_range) {
+        ++m_offered;
+        bool full = m_hits.size() >= m_n;
+        if (full && score >= m_hits.top().score) return;
+        if (m_paths.count(path)) {
+            std::cerr << "WARNING: --top_n: output name " << path
+                      << " already used by another ligand; skipping this one.\n";
+            return;
+        }
+        ofile f(make_path(path));
+        f << v.get_poses_gpu(ligand_id, num_modes, energy_range);
+        if (full) {
+            boost::system::error_code ec;
+            boost::filesystem::remove(m_hits.top().path, ec);
+            m_paths.erase(m_hits.top().path);
+            m_hits.pop();
+        }
+        m_hits.push(Hit{score, path});
+        m_paths.insert(path);
+    }
+
+    size_t m_n;
+    size_t m_offered = 0;
+    std::priority_queue<Hit> m_hits;
+    std::unordered_set<std::string> m_paths;
+};
+TopNHits *top_n_hits = nullptr;  // set in main when --top_n is given
+
 template<typename Config>
 void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::vector<Ligand> &sized_group,
                         std::string batch_type,int exhaustiveness,float max_memory,
@@ -207,7 +286,10 @@ void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::v
                                 
         
         
-        v1.write_poses_gpu(gpu_out_name, num_modes, energy_range);
+        if (top_n_hits)
+            top_n_hits->offer_batch(v1, gpu_out_name, num_modes, energy_range);
+        else
+            v1.write_poses_gpu(gpu_out_name, num_modes, energy_range);
         auto end = std::chrono::system_clock::now();
         std::cout << "Batch " << batch_id << " running time: "
                     << std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
@@ -410,6 +492,7 @@ bug reporting, license agreements, and more information.      \n";
         int max_step = 0;
         int max_gpu_memory = 0;
         int refine_step = 5;
+        int top_n = 0;
 
         // vina weights
         double weight_gauss1 = -0.035579;
@@ -575,6 +658,10 @@ bug reporting, license agreements, and more information.      \n";
             "MC steps is based on heuristics)")("refine_step",
                                                 value<int>(&refine_step)->default_value(3),
                                                 "number of steps in refinement, default=5")(
+            "top_n", value<int>(&top_n)->default_value(0),
+            "batch mode: keep output files only for the N best-scoring ligands (mode-1 score); "
+            "files are deleted when better ligands replace them, and a ranking is written to "
+            "<dir>/top_n_hits.tsv (default=0, write all)")(
             "max_gpu_memory", value<int>(&max_gpu_memory)->default_value(0),
             "maximum gpu memory to use (default=0, use all available GPU memory to optain maximum "
             "batch size)")(
@@ -764,6 +851,14 @@ bug reporting, license agreements, and more information.      \n";
             }
         } else if (vm.count("ligand") && vm.count("dir")) {
             std::cerr << "WARNING: In ligand mode, --dir argument is ignored.\n";
+        }
+
+        if (top_n < 0) {
+            std::cerr << "ERROR: --top_n must be 0 (write all) or a positive number.\n";
+            exit(EXIT_FAILURE);
+        } else if (top_n > 0 && (vm.count("ligand") || score_only)) {
+            std::cerr << "WARNING: --top_n only applies to batch docking; it is ignored with "
+                         "--ligand and --score_only.\n";
         }
 
         if (!score_only) {
@@ -1018,6 +1113,9 @@ bug reporting, license agreements, and more information.      \n";
                 return 0;
             }
 
+            TopNHits top_n_tracker(top_n);
+            if (top_n > 0) top_n_hits = &top_n_tracker;
+
             int receptor_atom_numbers = v.m_receptor.get_atoms().size();
             int deviceCount = 0;
             size_t avail;
@@ -1123,6 +1221,7 @@ bug reporting, license agreements, and more information.      \n";
                                     energy_range);
             }
 #endif
+            if (top_n_hits) top_n_hits->write_summary(out_dir);
         }
     }
 

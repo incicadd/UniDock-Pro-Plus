@@ -117,6 +117,14 @@ Notes on `--ligand_archive`:
 * Ligands are processed in archive order, in sets of up to 1,000,000 ligands, so arbitrarily large archives can be screened.
 * A corrupt or truncated archive stops the run with an `Archive error:` message. Results for sets of ligands that were already docked remain in `--dir`.
 
+### Keeping only the top hits
+
+For large screens, `--top_n N` keeps output files only for the N best-scoring ligands (ranked by the mode‑1 `REMARK VINA RESULT` score), e.g. `--top_n 1000`. Works with every batch input (`--ligand_index`, `--ligand_dir`, `--ligand_archive`).
+
+* A ligand's file is written as soon as it enters the current top N, and deleted when better ligands push it out, so the output directory never holds more than N result files.
+* At the end of the run, `<dir>/top_n_hits.tsv` lists the kept hits, best first (`rank`, `score`, `file`).
+* If a run is interrupted, the directory holds the top N found so far, but `top_n_hits.tsv` is only written when the run completes.
+
 ### Ligand similarity searching
 
 With a single reference ligand:
