@@ -11,6 +11,9 @@
 #include <device_launch_parameters.h>
 #include "types.cuh"
 #include <boost/filesystem.hpp>
+#ifdef UDP_WITH_LIBARCHIVE
+#include "ligand_archive.h"
+#endif
 
 struct usage_error : public std::runtime_error {
     usage_error(const std::string& message) : std::runtime_error(message) {}
@@ -212,6 +215,103 @@ void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::v
                     << "ms" << std::endl;
     }
     }
+// Classify a set of parsed ligands by size and dock each size group in GPU batches
+void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, int exhaustiveness,
+                     float max_memory, int receptor_atom_numbers, const std::string &out_dir,
+                     int num_modes, double min_rmsd, int max_evals, int max_step, int seed,
+                     int refine_step, bool local_only, double energy_range) {
+    // Ligands that failed to parse are empty models (the parser already reported them);
+    // drop them, since the size classification below needs ligands[0]
+    size_t num_parsed = all_ligands.size();
+    all_ligands.erase(std::remove_if(all_ligands.begin(), all_ligands.end(),
+                                     [](const named_model &l) { return l.second.ligands.empty(); }),
+                      all_ligands.end());
+    if (all_ligands.size() < num_parsed)
+        std::cout << "Skipped " << num_parsed - all_ligands.size()
+                  << " ligand(s) that failed to parse" << std::endl;
+    if (all_ligands.empty()) return;
+    int processed_ligands = 0;
+    int batch_id = 0;
+    std::vector<size_t>num_atoms_vector(all_ligands.size());
+    std::vector<size_t>num_torsions_vector(all_ligands.size());
+    std::vector<size_t>num_rigids_vector(all_ligands.size());
+    std::vector<size_t>num_lig_pairs_vector(all_ligands.size());
+    size_t max_num_atoms = 0;
+    size_t max_num_ligands = 0;
+    size_t max_num_torsions = 0;
+    size_t max_num_rigids = 0;
+    size_t max_num_lig_pairs = 0;
+    printf("all_ligands.size():%ld\n",all_ligands.size());
+    for (int i = 0; i <  all_ligands.size(); ++i) {
+        // printf("i=:%d\n",i);
+        num_atoms_vector.at(i) = all_ligands[i].second.num_atoms();
+        num_torsions_vector.at(i)=sum(all_ligands[i].second.ligands.count_torsions());
+        num_rigids_vector.at(i)=all_ligands[i].second.ligands[0].children.size();
+        num_lig_pairs_vector.at(i)=all_ligands[i].second.num_internal_pairs();
+        max_num_atoms = std::max(max_num_atoms, num_atoms_vector.at(i));
+        max_num_torsions = std::max(max_num_torsions, num_torsions_vector.at(i));
+        max_num_rigids = std::max(max_num_rigids,num_rigids_vector.at(i));
+        max_num_lig_pairs = std::max(max_num_lig_pairs,num_lig_pairs_vector.at(i));
+    }
+    
+    printf("max_num_atoms:%ld\n",max_num_atoms);
+    printf("max_num_torsions:%ld\n",max_num_torsions);
+    printf("max_num_rigids:%ld\n",max_num_rigids);
+    printf("max_num_lig_pairs:%ld\n",max_num_lig_pairs);
+    std::vector<Ligand> ligands;
+    for (int i = 0; i < all_ligands.size(); i++) {
+        Ligand lig;
+        lig.num_atoms = num_atoms_vector.at(i);
+        lig.num_torsions = num_torsions_vector.at(i);
+        lig.num_rigids = num_rigids_vector.at(i);
+        lig.num_lig_pairs = num_lig_pairs_vector.at(i);
+        lig.index = i;
+        lig.score = calculateScore(lig);
+        ligands.push_back(lig);
+    }
+
+    std::vector<Ligand> smallGroup;
+    std::vector<Ligand> mediumGroup;
+    std::vector<Ligand> largeGroup;
+    std::vector<Ligand> extraLargeGroup;
+    std::vector<Ligand> maxGroup;
+    classifyLigands(ligands,smallGroup,mediumGroup,largeGroup,extraLargeGroup,maxGroup);
+    std::cout << "Small Group:" << std::endl;
+    printMaxValues(smallGroup);
+    
+    std::cout << "Medium Group:" << std::endl;
+    if (!mediumGroup.empty()) printMaxValues(mediumGroup);
+    
+    std::cout << "Large Group:" << std::endl;
+    if (!largeGroup.empty()) printMaxValues(largeGroup);
+    
+    std::cout << "Extra Large Group:" << std::endl;
+    if (!extraLargeGroup.empty()) printMaxValues(extraLargeGroup);
+    int processed_ligands_smile = 0;
+    int smile_batch_id = 0;
+    int processed_ligands_medium = 0;
+    int medium_batch_id = 0;
+    int processed_ligands_large = 0;
+    int large_batch_id = 0;
+    int processed_ligands_extra_large = 0;
+    int extra_larg_batch_id = 0;
+    template_batch_docking<SmallConfig>(v,all_ligands,smallGroup,"Small",exhaustiveness, max_memory,
+            receptor_atom_numbers, out_dir, num_modes,
+            min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+    template_batch_docking<MediumConfig>(v,all_ligands,mediumGroup,"Medium",exhaustiveness, max_memory,
+            receptor_atom_numbers, out_dir, num_modes,
+            min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+    template_batch_docking<LargeConfig>(v,all_ligands,largeGroup,"Large",exhaustiveness, max_memory,
+            receptor_atom_numbers, out_dir, num_modes,
+            min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+    template_batch_docking<ExtraLargeConfig>(v,all_ligands,extraLargeGroup,"Extra Large",exhaustiveness, max_memory,
+            receptor_atom_numbers, out_dir, num_modes,
+            min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+    template_batch_docking<MaxConfig>(v,all_ligands,maxGroup,"Max",exhaustiveness, max_memory,
+            receptor_atom_numbers, out_dir, num_modes,
+            min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+}
+
 int main(int argc, char* argv[]) {
     using namespace boost::program_options;
     const std::string git_version = VERSION;
@@ -285,6 +385,7 @@ bug reporting, license agreements, and more information.      \n";
         std::vector<std::string> ligand_names;
         std::string ligand_index;  // path to a text file, containing paths to ligands files
         std::string ligand_dir;    // directory containing pdbqt ligand files
+        std::vector<std::string> ligand_archives;  // archives (.tar.gz, .zip, ...) of pdbqt files
         std::vector<std::string> batch_ligand_names;
         std::vector<std::string> gpu_batch_ligand_names;
         // SDF support removed
@@ -359,6 +460,9 @@ bug reporting, license agreements, and more information.      \n";
                               "file containing paths to ligands (PDBQT)")(
             "ligand_dir", value<std::string>(&ligand_dir),
             "directory containing ligands (PDBQT files)")(
+            "ligand_archive", value<std::vector<std::string> >(&ligand_archives)->multitoken(),
+            "archive(s) of ligand PDBQT files (.tar, .tar.gz, .tgz, .tar.xz, .tar.zst, .zip); "
+            "read directly without extracting, '-' reads from stdin")(
             "reference_ligand", value<std::vector<std::string> >(&reference_ligand_names)->multitoken(),
             "reference ligand(s) for similarity-guided docking (PDBQT), supports multiple files")(
             "batch", value<std::vector<std::string> >(&batch_ligand_names)->multitoken(),
@@ -569,8 +673,9 @@ bug reporting, license agreements, and more information.      \n";
                 exhaustiveness = 512;
                 max_step = 40;
             }
-        } else if ((vm.count("gpu_batch") || vm.count("ligand_index"))
-                   && !vm.count("exhaustiveness")) {
+        } else if ((vm.count("gpu_batch") || vm.count("ligand_index") || vm.count("ligand_dir")
+                    || vm.count("ligand_archive"))
+                   && vm["exhaustiveness"].defaulted()) {
             exhaustiveness = 384;
             max_step = 40;
         }
@@ -636,15 +741,19 @@ bug reporting, license agreements, and more information.      \n";
         }
 
         if (!vm.count("ligand") && !vm.count("batch") && !vm.count("gpu_batch")
-            && !vm.count("ligand_index") && !vm.count("ligand_dir")) {
+            && !vm.count("ligand_index") && !vm.count("ligand_dir") && !vm.count("ligand_archive")) {
             std::cerr << desc_simple << "\n\nERROR: Missing ligand(s).\n";
             exit(EXIT_FAILURE);
-        } else if (vm.count("ligand") && (vm.count("batch") || vm.count("gpu_batch"))) {
-            std::cerr
-                << desc_simple
-                << "\n\nERROR: Can't use both --ligand and --batch arguments simultaneously.\n";
+        } else if (vm.count("ligand")
+                   && (vm.count("batch") || vm.count("gpu_batch") || vm.count("ligand_index")
+                       || vm.count("ligand_dir") || vm.count("ligand_archive"))) {
+            std::cerr << desc_simple
+                      << "\n\nERROR: Can't use --ligand together with batch inputs (--batch, "
+                         "--gpu_batch, --ligand_index, --ligand_dir, --ligand_archive).\n";
             exit(EXIT_FAILURE);
-        } else if ((vm.count("batch") || vm.count("gpu_batch")) && !vm.count("dir")) {
+        } else if ((vm.count("batch") || vm.count("gpu_batch") || vm.count("ligand_index")
+                    || vm.count("ligand_dir") || vm.count("ligand_archive"))
+                   && !vm.count("dir")) {
             std::cerr << desc_simple
                       << "\n\nERROR: Need to specify an output directory for batch mode.\n";
             exit(EXIT_FAILURE);
@@ -668,6 +777,14 @@ bug reporting, license agreements, and more information.      \n";
                 exit(EXIT_FAILURE);
             }
         }
+
+#ifndef UDP_WITH_LIBARCHIVE
+        if (vm.count("ligand_archive")) {
+            std::cerr << "ERROR: --ligand_archive is not available: udp was built without "
+                         "libarchive (UDP_WITH_LIBARCHIVE=OFF).\n";
+            exit(EXIT_FAILURE);
+        }
+#endif
 
         // read ligands from index file
         // will append to `batch` if used together
@@ -832,7 +949,8 @@ bug reporting, license agreements, and more information.      \n";
                                     refine_step, local_only, true);
                 v.write_poses_gpu({out_name}, num_modes, energy_range);
             }
-        } else if (vm.count("gpu_batch") || vm.count("ligand_index") || vm.count("ligand_dir")) {
+        } else if (vm.count("gpu_batch") || vm.count("ligand_index") || vm.count("ligand_dir")
+                   || vm.count("ligand_archive")) {
             if (randomize_only) {
                 printf("Not available under gpu_batch mode.\n");
                 return 0;
@@ -852,7 +970,20 @@ bug reporting, license agreements, and more information.      \n";
 
             // bool index = 0; // indicate which worker occupies GPU
             std::vector<std::string> ligand_names{std::move(gpu_batch_ligand_names)};
-            std::cout << "Total ligands: " << ligand_names.size() << std::endl;
+            if (!ligand_names.empty())
+                std::cout << "Total ligands: " << ligand_names.size() << std::endl;
+
+#ifdef UDP_WITH_LIBARCHIVE
+            // Ligand name used for messages and output files: the flattened member path,
+            // prefixed with the archive name when several archives are given
+            auto archive_ligand_name = [&](const std::string& archive_path,
+                                           const std::string& member) {
+                std::string name = flatten_member_name(member);
+                if (ligand_archives.size() > 1)
+                    name = boost::filesystem::path(archive_path).filename().string() + "__" + name;
+                return name;
+            };
+#endif
 
             if (score_only) {
                 VINA_FOR_IN(i, ligand_names) {
@@ -866,6 +997,24 @@ bug reporting, license agreements, and more information.      \n";
                     v1.show_score(energies);
                     v1.write_score_to_file(energies, out_dir, score_file, ligand_names[i]);
                 }
+#ifdef UDP_WITH_LIBARCHIVE
+                for (const auto& archive_path : ligand_archives) {
+                    LigandArchiveReader reader(archive_path);
+                    std::string member, content;
+                    while (reader.next(member, content)) {
+                        std::string name = archive_ligand_name(archive_path, member);
+                        std::vector<model> ligands;
+                        ligands.emplace_back(parse_ligand_pdbqt_from_string_no_failure(
+                            content, v.m_scoring_function->get_atom_typing(), keep_H, name));
+                        Vina v1(v);
+                        v1.set_ligand_from_object(ligands);
+                        std::vector<double> energies;
+                        energies = v1.score();
+                        v1.show_score(energies);
+                        v1.write_score_to_file(energies, out_dir, score_file, name);
+                    }
+                }
+#endif
                 return 0;
             }
 
@@ -916,87 +1065,64 @@ bug reporting, license agreements, and more information.      \n";
                           { return a.second.get_atoms().size() < b.second.get_atoms().size(); });
                 */
                 DEBUG_PRINTF("%d\n", next_batch_index);
-                int processed_ligands = 0;
-                int batch_id = 0;
-                std::vector<size_t>num_atoms_vector(all_ligands.size());
-                std::vector<size_t>num_torsions_vector(all_ligands.size());
-                std::vector<size_t>num_rigids_vector(all_ligands.size());
-                std::vector<size_t>num_lig_pairs_vector(all_ligands.size());
-                size_t max_num_atoms = 0;
-                size_t max_num_ligands = 0;
-                size_t max_num_torsions = 0;
-                size_t max_num_rigids = 0;
-                size_t max_num_lig_pairs = 0;
-                printf("all_ligands.size():%ld\n",all_ligands.size());
-                for (int i = 0; i <  all_ligands.size(); ++i) {
-                    // printf("i=:%d\n",i);
-                    num_atoms_vector.at(i) = all_ligands[i].second.num_atoms();
-                    num_torsions_vector.at(i)=sum(all_ligands[i].second.ligands.count_torsions());
-                    num_rigids_vector.at(i)=all_ligands[i].second.ligands[0].children.size();
-                    num_lig_pairs_vector.at(i)=all_ligands[i].second.num_internal_pairs();
-                    max_num_atoms = std::max(max_num_atoms, num_atoms_vector.at(i));
-                    max_num_torsions = std::max(max_num_torsions, num_torsions_vector.at(i));
-                    max_num_rigids = std::max(max_num_rigids,num_rigids_vector.at(i));
-                    max_num_lig_pairs = std::max(max_num_lig_pairs,num_lig_pairs_vector.at(i));
-                }
-                
-                printf("max_num_atoms:%ld\n",max_num_atoms);
-                printf("max_num_torsions:%ld\n",max_num_torsions);
-                printf("max_num_rigids:%ld\n",max_num_rigids);
-                printf("max_num_lig_pairs:%ld\n",max_num_lig_pairs);
-                std::vector<Ligand> ligands;
-                for (int i = 0; i < all_ligands.size(); i++) {
-                    Ligand lig;
-                    lig.num_atoms = num_atoms_vector.at(i);
-                    lig.num_torsions = num_torsions_vector.at(i);
-                    lig.num_rigids = num_rigids_vector.at(i);
-                    lig.num_lig_pairs = num_lig_pairs_vector.at(i);
-                    lig.index = i;
-                    lig.score = calculateScore(lig);
-                    ligands.push_back(lig);
-                }
-
-                std::vector<Ligand> smallGroup;
-                std::vector<Ligand> mediumGroup;
-                std::vector<Ligand> largeGroup;
-                std::vector<Ligand> extraLargeGroup;
-                std::vector<Ligand> maxGroup;
-                classifyLigands(ligands,smallGroup,mediumGroup,largeGroup,extraLargeGroup,maxGroup);
-                std::cout << "Small Group:" << std::endl;
-                printMaxValues(smallGroup);
-                
-                std::cout << "Medium Group:" << std::endl;
-                if (!mediumGroup.empty()) printMaxValues(mediumGroup);
-                
-                std::cout << "Large Group:" << std::endl;
-                if (!largeGroup.empty()) printMaxValues(largeGroup);
-                
-                std::cout << "Extra Large Group:" << std::endl;
-                if (!extraLargeGroup.empty()) printMaxValues(extraLargeGroup);
-                int processed_ligands_smile = 0;
-                int smile_batch_id = 0;
-                int processed_ligands_medium = 0;
-                int medium_batch_id = 0;
-                int processed_ligands_large = 0;
-                int large_batch_id = 0;
-                int processed_ligands_extra_large = 0;
-                int extra_larg_batch_id = 0;
-                template_batch_docking<SmallConfig>(v,all_ligands,smallGroup,"Small",exhaustiveness, max_memory,
-                        receptor_atom_numbers, out_dir, num_modes,
-                        min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
-                template_batch_docking<MediumConfig>(v,all_ligands,mediumGroup,"Medium",exhaustiveness, max_memory,
-                        receptor_atom_numbers, out_dir, num_modes,
-                        min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
-                template_batch_docking<LargeConfig>(v,all_ligands,largeGroup,"Large",exhaustiveness, max_memory,
-                        receptor_atom_numbers, out_dir, num_modes,
-                        min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
-                template_batch_docking<ExtraLargeConfig>(v,all_ligands,extraLargeGroup,"Extra Large",exhaustiveness, max_memory,
-                        receptor_atom_numbers, out_dir, num_modes,
-                        min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
-                template_batch_docking<MaxConfig>(v,all_ligands,maxGroup,"Max",exhaustiveness, max_memory,
-                        receptor_atom_numbers, out_dir, num_modes,
-                        min_rmsd,max_evals,max_step,seed, refine_step, local_only, energy_range);
+                dock_ligand_set(v, all_ligands, exhaustiveness, max_memory, receptor_atom_numbers,
+                                out_dir, num_modes, min_rmsd, max_evals, max_step, seed,
+                                refine_step, local_only, energy_range);
             }
+
+#ifdef UDP_WITH_LIBARCHIVE
+            // Stream ligands out of the archive(s): read up to ligand_parse_chunk members
+            // sequentially, parse them in parallel, and dock whenever ligand_batch_limit
+            // ligands have accumulated (same per-set limit as for files)
+            const size_t ligand_parse_chunk = 100000;
+            std::vector<std::pair<std::string, std::string> > raw_ligands;  // (name, pdbqt text)
+            size_t archive_ligand_count = 0;
+            all_ligands.clear();
+            for (const auto& archive_path : ligand_archives) {
+                LigandArchiveReader reader(archive_path);
+                std::cout << "Reading ligands from archive " << archive_path << std::endl;
+                std::string member, content;
+                bool more = true;
+                while (more) {
+                    raw_ligands.clear();
+                    while (raw_ligands.size() < ligand_parse_chunk
+                           && all_ligands.size() + raw_ligands.size() < (size_t)ligand_batch_limit
+                           && (more = reader.next(member, content))) {
+                        raw_ligands.emplace_back(archive_ligand_name(archive_path, member),
+                                                 std::move(content));
+                    }
+                    std::vector<named_model> parsed(raw_ligands.size());
+#pragma omp parallel for
+                    for (int i = 0; i < (int)raw_ligands.size(); ++i) {
+                        parsed[i].first = raw_ligands[i].first;
+                        parsed[i].second = parse_ligand_pdbqt_from_string_no_failure(
+                            raw_ligands[i].second, v.m_scoring_function->get_atom_typing(),
+                            keep_H, raw_ligands[i].first);
+                    }
+                    all_ligands.insert(all_ligands.end(), std::make_move_iterator(parsed.begin()),
+                                       std::make_move_iterator(parsed.end()));
+                    archive_ligand_count += parsed.size();
+                    if (all_ligands.size() >= (size_t)ligand_batch_limit) {
+                        std::cout << "Ligands read from archive(s) so far: "
+                                  << archive_ligand_count << std::endl;
+                        dock_ligand_set(v, all_ligands, exhaustiveness, max_memory,
+                                        receptor_atom_numbers, out_dir, num_modes, min_rmsd,
+                                        max_evals, max_step, seed, refine_step, local_only,
+                                        energy_range);
+                        all_ligands.clear();
+                    }
+                }
+            }
+            if (!ligand_archives.empty()) {
+                std::cout << "Total ligands read from archive(s): " << archive_ligand_count
+                          << std::endl;
+                if (!all_ligands.empty())
+                    dock_ligand_set(v, all_ligands, exhaustiveness, max_memory,
+                                    receptor_atom_numbers, out_dir, num_modes, min_rmsd,
+                                    max_evals, max_step, seed, refine_step, local_only,
+                                    energy_range);
+            }
+#endif
         }
     }
 
@@ -1011,6 +1137,12 @@ bug reporting, license agreements, and more information.      \n";
         std::cerr << "\n\nUsage error: " << e.what() << ".\n";
         return 1;
     }
+#ifdef UDP_WITH_LIBARCHIVE
+    catch (archive_error& e) {
+        std::cerr << "\n\nArchive error: " << e.what() << "\n";
+        return 1;
+    }
+#endif
 #ifdef NDEBUG  // don't catch in debug mode
     catch (std::bad_alloc&) {
         std::cerr << "\n\nError: insufficient memory!\n";

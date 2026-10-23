@@ -30,6 +30,9 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
      If the above does not satisfy version requirements, install from [Boost source](https://www.boost.org/users/download/) or via Anaconda:
      `conda install -c anaconda libboost`.
 
+   * **libarchive** (for `--ligand_archive`): `sudo apt install libarchive-dev` (Debian/Ubuntu) or `sudo dnf install libarchive-devel` (RHEL/Fedora).
+     To build without it, add `-DUDP_WITH_LIBARCHIVE=OFF` to the `cmake -B build` command.
+
 2. **Clone the repository**
 
    ```bash
@@ -58,9 +61,10 @@ Run `./udp --help` for the full set of options. Minimal, reproducible examples a
 ### Input expectations
 
 * **Receptor:** `.pdbqt`
-* **Ligands:** Two input methods are supported:
+* **Ligands:** Three input methods are supported:
   * A text file (`--ligand_index`) listing `.pdbqt` paths, one per line
-  * A directory (`--ligand_directory`) containing `.pdbqt` files
+  * A directory (`--ligand_dir`) containing `.pdbqt` files
+  * One or more archives (`--ligand_archive`) of `.pdbqt` files: `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`, `.tar.zst`, `.zip`, ... (see below)
 * **Reference ligand(s) (for similarity searching or hybrid docking):**
   * Single reference: `--reference_ligand ref.pdbqt`
   * Multiple references (ensemble): `--reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt` (space-separated)
@@ -86,12 +90,32 @@ Using a ligand directory:
 ```bash
 ./udp \
   --receptor rec.pdbqt \
-  --ligand_directory ./ligands/ \
+  --ligand_dir ./ligands/ \
   --center_x 0 --center_y 0 --center_z 0 \
   --size_x 20 --size_y 20 --size_z 20 \
   --search_mode balance \
   --dir ./results
 ```
+
+Using a ligand archive (read directly, nothing is extracted to disk):
+
+```bash
+./udp \
+  --receptor rec.pdbqt \
+  --ligand_archive ligands.tar.gz \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode balance \
+  --dir ./results
+```
+
+Notes on `--ligand_archive`:
+
+* Only regular members ending in `.pdbqt` are used; folders inside the archive are allowed.
+* Output names are built from the member path with `/` replaced by `__`, e.g. `set1/lig7.pdbqt` → `results/set1__lig7_out.pdbqt`. With several archives, the archive file name is prefixed as well (`ligands.tar.gz__set1__lig7_out.pdbqt`).
+* Several archives can be given (space-separated); `-` reads an archive from stdin, e.g. `zstd -dc lib.tar.zst | ./udp ... --ligand_archive -`.
+* Ligands are processed in archive order, in sets of up to 1,000,000 ligands, so arbitrarily large archives can be screened.
+* A corrupt or truncated archive stops the run with an `Archive error:` message. Results for sets of ligands that were already docked remain in `--dir`.
 
 ### Ligand similarity searching
 

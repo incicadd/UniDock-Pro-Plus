@@ -86,6 +86,19 @@ else()
   include_directories(${Boost_INCLUDE_DIRS})
 endif()
 
+# >>> libarchive (for --ligand_archive)
+option(UDP_WITH_LIBARCHIVE "Read ligands directly from .tar.gz/.zip/... archives" ON)
+if(UDP_WITH_LIBARCHIVE)
+  find_package(LibArchive)
+  if(NOT LibArchive_FOUND)
+    message(FATAL_ERROR
+      "libarchive not found (needed for --ligand_archive). Install it "
+      "(e.g. libarchive-dev / libarchive-devel), point CMake at it with "
+      "-DLibArchive_INCLUDE_DIR=... -DLibArchive_LIBRARY=..., "
+      "or configure with -DUDP_WITH_LIBARCHIVE=OFF.")
+  endif()
+endif()
+
 
 # >>>>>> Dependencies End
 
@@ -116,6 +129,13 @@ add_library(
 )
 target_include_directories(lib PUBLIC src/lib src/cuda)
 
+if(UDP_WITH_LIBARCHIVE)
+  # Separate target so only this file sees the libarchive include directory
+  add_library(ligand_archive OBJECT src/lib/ligand_archive.cpp)
+  target_include_directories(ligand_archive PUBLIC src/lib src/cuda)
+  target_include_directories(ligand_archive PRIVATE ${LibArchive_INCLUDE_DIRS})
+endif()
+
 add_library(cuda OBJECT src/cuda/monte_carlo.cu src/cuda/precalculate.cu)
 target_include_directories(cuda PUBLIC src/lib src/cuda)
 
@@ -129,6 +149,10 @@ target_link_libraries(${VINA_BIN_NAME} PRIVATE
   boost_deps cuda lib
   OpenMP::OpenMP_CXX
 )
+if(UDP_WITH_LIBARCHIVE)
+  target_compile_definitions(${VINA_BIN_NAME} PRIVATE UDP_WITH_LIBARCHIVE)
+  target_link_libraries(${VINA_BIN_NAME} PRIVATE ligand_archive ${LibArchive_LIBRARIES})
+endif()
 install(TARGETS ${VINA_BIN_NAME})
 
 # For detecting CUDA memory size

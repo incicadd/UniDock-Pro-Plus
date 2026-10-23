@@ -24,7 +24,8 @@ model parse_ligand_from_file_no_failure(const std::string &name, atom_type::t at
 model parse_ligand_pdbqt_from_string(const std::string &string_name,
                                      atom_type::t atype);  // can exit with code EXIT_FAILURE
 model parse_ligand_pdbqt_from_string_no_failure(
-    const std::string &string_name, atom_type::t atype);  // can return empty model as failure
+    const std::string &string_name, atom_type::t atype, bool keep_H = true,
+    const std::string &name = std::string());  // can return empty model as failure
 void parse_pdbqt_rigid(const path& name, rigid& r);
 
 #endif

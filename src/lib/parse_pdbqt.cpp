@@ -514,11 +514,11 @@ void postprocess_residue(non_rigid_parsed& nr, parsing_struct& p, context& c) {
 }
 
 // dkoes, stream version
-void parse_pdbqt_ligand(std::istream& in, non_rigid_parsed& nr, context& c, bool skip_recenter = false) {
+void parse_pdbqt_ligand(std::istream& in, non_rigid_parsed& nr, context& c, bool keep_H = true, bool skip_recenter = false) {
     parsing_struct p;
     boost::optional<unsigned> torsdof;
 
-    parse_pdbqt_aux(in, p, c, torsdof, false);
+    parse_pdbqt_aux(in, p, c, torsdof, false, keep_H);
 
     if (p.atoms.empty()) throw struct_parse_error("No atoms in this ligand.");
     if (!torsdof) throw struct_parse_error("Missing TORSDOF keyword.");
@@ -537,24 +537,7 @@ void parse_pdbqt_ligand(std::istream& in, non_rigid_parsed& nr, context& c, bool
 
 void parse_pdbqt_ligand(const path& name, non_rigid_parsed& nr, context& c, bool keep_H = true, bool skip_recenter = false) {
     ifile in(name);
-    parsing_struct p;
-    boost::optional<unsigned> torsdof;
-
-    parse_pdbqt_aux(in, p, c, torsdof, false, keep_H);
-
-    if (p.atoms.empty()) throw struct_parse_error("No atoms in this ligand.");
-    if (!torsdof) throw struct_parse_error("Missing TORSDOF keyword in this ligand.");
-
-    try {
-        postprocess_ligand(
-            nr, p, c, unsigned(torsdof.get()), skip_recenter);  // bizarre size_t -> unsigned compiler complaint
-    } catch (int e) {
-        if (e == 1) {
-            throw struct_parse_error("Ligand with zero coords.");
-        }
-    }
-
-    VINA_CHECK(nr.atoms_atoms_bonds.dim() == nr.atoms.size());
+    parse_pdbqt_ligand(in, nr, c, keep_H, skip_recenter);
 }
 
 // SDF parsing removed; keeping old code under a renamed, unused symbol
@@ -932,13 +915,15 @@ model parse_ligand_from_file_no_failure(const std::string& name, atom_type::t at
     return m;
 }
 
-model parse_ligand_pdbqt_from_file_no_failure(const std::string& name, atom_type::t atype,
-                                              bool keep_H) {  // can throw parse_error
+// Shared by the file and string variants: parse, initialize and enforce GPU size limits.
+// Returns an empty model (num_ligands() == 0) on failure.
+static model parse_ligand_pdbqt_no_failure(std::istream& in, const std::string& name,
+                                           atom_type::t atype, bool keep_H) {
     non_rigid_parsed nrp;
     context c;
 
     try {
-        parse_pdbqt_ligand(make_path(name), nrp, c, keep_H);
+        parse_pdbqt_ligand(in, nrp, c, keep_H);
     } catch (struct_parse_error& e) {
         std::cerr << e.what() << "Ligand name:" << name << "\n\n";
         model m(atype);
@@ -967,6 +952,12 @@ model parse_ligand_pdbqt_from_file_no_failure(const std::string& name, atom_type
     return tmp.m;
 }
 
+model parse_ligand_pdbqt_from_file_no_failure(const std::string& name, atom_type::t atype,
+                                              bool keep_H) {  // can throw file_error
+    ifile in(make_path(name));
+    return parse_ligand_pdbqt_no_failure(in, name, atype, keep_H);
+}
+
 model parse_ligand_pdbqt_from_string(const std::string& string_name,
                                      atom_type::t atype) {  // can throw parse_error
     non_rigid_parsed nrp;
@@ -987,24 +978,10 @@ model parse_ligand_pdbqt_from_string(const std::string& string_name,
 }
 
 model parse_ligand_pdbqt_from_string_no_failure(const std::string& string_name,
-                                                atom_type::t atype) {  // can throw parse_error
-    non_rigid_parsed nrp;
-    context c;
-
-    try {
-        std::stringstream molstream(string_name);
-        parse_pdbqt_ligand(molstream, nrp, c);
-    } catch (struct_parse_error& e) {
-        std::cerr << e.what() << '\n';
-        model m(atype);
-        assert(m.num_ligands() == 0);
-        return m;  // return empty model as failure, ligand.size = 0
-    }
-
-    pdbqt_initializer tmp(atype);
-    tmp.initialize_from_nrp(nrp, c, true);
-    tmp.initialize(nrp.mobility_matrix());
-    return tmp.m;
+                                                atom_type::t atype, bool keep_H,
+                                                const std::string& name) {
+    std::istringstream molstream(string_name);
+    return parse_ligand_pdbqt_no_failure(molstream, name, atype, keep_H);
 }
 
 model parse_receptor_pdbqt(const std::string& rigid_name, const std::string& flex_name,
