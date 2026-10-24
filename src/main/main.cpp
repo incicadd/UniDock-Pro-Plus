@@ -158,24 +158,22 @@ int predict_peak_memory(int batch_size, int exhaustiveness, int all_atom2_number
 typedef std::pair<std::string, model> named_model;
 std::vector<std::string> gpu_out_name;
 
+// --cutoff_score: write output files only for ligands whose mode-1 score, as printed in
+// REMARK VINA RESULT (3 decimals), is below the cutoff
+bool use_cutoff_score = false;
+double cutoff_score = 0;
+size_t num_cutoff_scored = 0;  // docked ligands checked against the cutoff
+size_t num_cutoff_passed = 0;
+bool passes_cutoff_score(double score) {
+    return std::round(score * 1000) / 1000 < cutoff_score;
+}
+
 // --top_n: keeps only the N best-scoring ligands' output files on disk. Each ligand's file is
 // written when it enters the top N and deleted when a better ligand pushes it out, so disk
 // usage stays at N files. Ranked by the mode-1 score (REMARK VINA RESULT).
 class TopNHits {
 public:
     explicit TopNHits(size_t n) : m_n(n) {}
-
-    void offer_batch(Vina &v, const std::vector<std::string> &out_names, int num_modes,
-                     double energy_range) {
-        VINA_RANGE(i, 0, out_names.size()) {
-            const output_container &poses = v.m_poses_gpu[i];
-            if (poses.empty() || !not_max(poses[0].e)) {
-                std::cerr << "WARNING: Could not find any poses. No poses were written.\n";
-                continue;
-            }
-            offer(v, i, poses[0].total, out_names[i], num_modes, energy_range);
-        }
-    }
 
     void write_summary(const std::string &out_dir) {
         std::vector<Hit> hits;
@@ -191,21 +189,15 @@ public:
         f << i + 1 << '\t' << std::fixed << std::setprecision(3) << hits[i].score << '\t'
           << get_filename(hits[i].path) << '\n';
         std::cout << "Top-N: kept " << hits.size() << " of " << m_offered
-                  << " docked ligands (requested " << m_n << ")";
+                  << (use_cutoff_score ? " ligands below the score cutoff" : " docked ligands")
+                  << " (requested " << m_n << ")";
         if (!hits.empty())
             std::cout << ", scores " << std::fixed << std::setprecision(3) << hits.front().score
                       << " to " << hits.back().score;
         std::cout << "; ranking written to " << summary << std::endl;
     }
 
-private:
-    struct Hit {
-        double score;
-        std::string path;
-        // Max-heap on score: the worst kept hit is on top; ties keep the earlier hit
-        bool operator<(const Hit &o) const { return score < o.score; }
-    };
-
+    // Write ligand_id's poses to path if its score ranks among the best N so far
     void offer(Vina &v, int ligand_id, double score, const std::string &path, int num_modes,
                double energy_range) {
         ++m_offered;
@@ -228,12 +220,79 @@ private:
         m_paths.insert(path);
     }
 
+private:
+    struct Hit {
+        double score;
+        std::string path;
+        // Max-heap on score: the worst kept hit is on top; ties keep the earlier hit
+        bool operator<(const Hit &o) const { return score < o.score; }
+    };
+
     size_t m_n;
     size_t m_offered = 0;
     std::priority_queue<Hit> m_hits;
     std::unordered_set<std::string> m_paths;
 };
 TopNHits *top_n_hits = nullptr;  // set in main when --top_n is given
+
+// Write a docked GPU batch, applying --cutoff_score and --top_n
+void write_batch_results(Vina &v, const std::vector<std::string> &out_names, int num_modes,
+                         double energy_range) {
+    if (!use_cutoff_score && !top_n_hits) {
+        v.write_poses_gpu(out_names, num_modes, energy_range);
+        return;
+    }
+    VINA_RANGE(i, 0, out_names.size()) {
+        const output_container &poses = v.m_poses_gpu[i];
+        if (poses.empty() || !not_max(poses[0].e)) {
+            std::cerr << "WARNING: Could not find any poses. No poses were written.\n";
+            continue;
+        }
+        double score = poses[0].total;  // mode 1, as in REMARK VINA RESULT
+        if (use_cutoff_score) {
+            ++num_cutoff_scored;
+            if (!passes_cutoff_score(score)) continue;
+            ++num_cutoff_passed;
+        }
+        if (top_n_hits) {
+            top_n_hits->offer(v, i, score, out_names[i], num_modes, energy_range);
+        } else {
+            ofile f(make_path(out_names[i]));
+            f << v.get_poses_gpu(i, num_modes, energy_range);
+        }
+    }
+}
+
+// --progress_line: progress line every `interval` docked ligands (0 = off). Within a set, ligands
+// are docked by size group rather than in input order, so the report names the input range of the
+// current set.
+struct DockingProgress {
+    size_t interval = 0;
+    size_t total_docked = 0;
+    size_t next_report = 0;
+    int set_id = 0;
+    size_t set_first = 0;  // 1-based input numbers of the set's first and last ligand
+    size_t set_last = 0;
+    size_t set_size = 0;   // ligands to dock in the set (failed parses excluded)
+    size_t set_docked = 0;
+
+    void start_set(size_t first, size_t num_inputs, size_t size) {
+        ++set_id;
+        set_first = first;
+        set_last = first + num_inputs - 1;
+        set_size = size;
+        set_docked = 0;
+    }
+    void add_batch(size_t n) {
+        total_docked += n;
+        set_docked += n;
+        if (interval == 0 || (total_docked < next_report && set_docked < set_size)) return;
+        while (next_report <= total_docked) next_report += interval;
+        std::cout << "Progress: " << total_docked << " ligands docked; set " << set_id
+                  << " (input ligands " << set_first << "-" << set_last << "): " << set_docked
+                  << " of " << set_size << " docked" << std::endl;
+    }
+} docking_progress;
 
 template<typename Config>
 void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::vector<Ligand> &sized_group,
@@ -286,20 +345,19 @@ void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::v
                                 
         
         
-        if (top_n_hits)
-            top_n_hits->offer_batch(v1, gpu_out_name, num_modes, energy_range);
-        else
-            v1.write_poses_gpu(gpu_out_name, num_modes, energy_range);
+        write_batch_results(v1, gpu_out_name, num_modes, energy_range);
         auto end = std::chrono::system_clock::now();
         std::cout << "Batch " << batch_id << " running time: "
                     << std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
                             .count()
                     << "ms" << std::endl;
+        docking_progress.add_batch(batch_size);
     }
     }
 // Classify a set of parsed ligands by size and dock each size group in GPU batches
-void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, int exhaustiveness,
-                     float max_memory, int receptor_atom_numbers, const std::string &out_dir,
+// first_input: 1-based input number of all_ligands[0], for progress reports
+void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, size_t first_input,
+                     int exhaustiveness, float max_memory, int receptor_atom_numbers, const std::string &out_dir,
                      int num_modes, double min_rmsd, int max_evals, int max_step, int seed,
                      int refine_step, bool local_only, double energy_range) {
     // Ligands that failed to parse are empty models (the parser already reported them);
@@ -312,6 +370,7 @@ void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, int exhaust
         std::cout << "Skipped " << num_parsed - all_ligands.size()
                   << " ligand(s) that failed to parse" << std::endl;
     if (all_ligands.empty()) return;
+    docking_progress.start_set(first_input, num_parsed, all_ligands.size());
     int processed_ligands = 0;
     int batch_id = 0;
     std::vector<size_t>num_atoms_vector(all_ligands.size());
@@ -493,6 +552,8 @@ bug reporting, license agreements, and more information.      \n";
         int max_gpu_memory = 0;
         int refine_step = 5;
         int top_n = 0;
+        long long progress_line = 0;
+        long long skip_ligands = 0;
 
         // vina weights
         double weight_gauss1 = -0.035579;
@@ -658,10 +719,19 @@ bug reporting, license agreements, and more information.      \n";
             "MC steps is based on heuristics)")("refine_step",
                                                 value<int>(&refine_step)->default_value(3),
                                                 "number of steps in refinement, default=5")(
+            "progress_line", value<long long>(&progress_line)->default_value(0),
+            "batch mode: print a progress line every N docked ligands (default=0, off)")(
+            "skip_ligands", value<long long>(&skip_ligands)->default_value(0),
+            "batch mode: skip the first N input ligands, e.g. to resume an interrupted run; "
+            "inputs are counted in order --ligand_index, --ligand_dir, --ligand_archive "
+            "(default=0)")(
             "top_n", value<int>(&top_n)->default_value(0),
             "batch mode: keep output files only for the N best-scoring ligands (mode-1 score); "
             "files are deleted when better ligands replace them, and a ranking is written to "
             "<dir>/top_n_hits.tsv (default=0, write all)")(
+            "cutoff_score", value<double>(&cutoff_score),
+            "batch mode: write output files only for ligands whose mode-1 score (REMARK VINA "
+            "RESULT) is below this value, e.g. -9.0; can be combined with --top_n")(
             "max_gpu_memory", value<int>(&max_gpu_memory)->default_value(0),
             "maximum gpu memory to use (default=0, use all available GPU memory to optain maximum "
             "batch size)")(
@@ -859,6 +929,17 @@ bug reporting, license agreements, and more information.      \n";
         } else if (top_n > 0 && (vm.count("ligand") || score_only)) {
             std::cerr << "WARNING: --top_n only applies to batch docking; it is ignored with "
                          "--ligand and --score_only.\n";
+        }
+        if (progress_line < 0 || skip_ligands < 0) {
+            std::cerr << "ERROR: --progress_line and --skip_ligands must be 0 or positive.\n";
+            exit(EXIT_FAILURE);
+        }
+        docking_progress.interval = progress_line;
+        docking_progress.next_report = progress_line;
+        use_cutoff_score = vm.count("cutoff_score") > 0;
+        if (use_cutoff_score && (vm.count("ligand") || score_only)) {
+            std::cerr << "WARNING: --cutoff_score only applies to batch docking; it is ignored "
+                         "with --ligand and --score_only.\n";
         }
 
         if (!score_only) {
@@ -1069,6 +1150,14 @@ bug reporting, license agreements, and more information.      \n";
             std::vector<std::string> ligand_names{std::move(gpu_batch_ligand_names)};
             if (!ligand_names.empty())
                 std::cout << "Total ligands: " << ligand_names.size() << std::endl;
+            // --skip_ligands: input numbers count file inputs first, then archive members
+            const size_t num_file_inputs = ligand_names.size();
+            const size_t skip_files = std::min((size_t)skip_ligands, num_file_inputs);
+            size_t skip_archive = (size_t)skip_ligands - skip_files;
+            if (skip_files > 0) {
+                ligand_names.erase(ligand_names.begin(), ligand_names.begin() + skip_files);
+                std::cout << "Skipped the first " << skip_files << " ligand file(s)" << std::endl;
+            }
 
 #ifdef UDP_WITH_LIBARCHIVE
             // Ligand name used for messages and output files: the flattened member path,
@@ -1168,16 +1257,17 @@ bug reporting, license agreements, and more information.      \n";
 #pragma omp critical
                     all_ligands.emplace_back(std::make_pair(ligand, l));
                 }
-                batch_index = next_batch_index;
                 /*
                 std::sort(all_ligands.begin(), all_ligands.end(),
                           [](named_model a, named_model b)
                           { return a.second.get_atoms().size() < b.second.get_atoms().size(); });
                 */
                 DEBUG_PRINTF("%d\n", next_batch_index);
-                dock_ligand_set(v, all_ligands, exhaustiveness, max_memory, receptor_atom_numbers,
-                                out_dir, num_modes, min_rmsd, max_evals, max_step, seed,
-                                refine_step, local_only, energy_range);
+                dock_ligand_set(v, all_ligands, skip_files + batch_index + 1, exhaustiveness,
+                                max_memory,
+                                receptor_atom_numbers, out_dir, num_modes, min_rmsd, max_evals,
+                                max_step, seed, refine_step, local_only, energy_range);
+                batch_index = next_batch_index;
             }
 
 #ifdef UDP_WITH_LIBARCHIVE
@@ -1186,13 +1276,22 @@ bug reporting, license agreements, and more information.      \n";
             // ligands have accumulated (same per-set limit as for files)
             const size_t ligand_parse_chunk = 100000;
             std::vector<std::pair<std::string, std::string> > raw_ligands;  // (name, pdbqt text)
-            size_t archive_ligand_count = 0;
+            size_t archive_ligand_count = 0;  // archive members read (skipped ones excluded)
+            size_t archive_skipped = 0;
             all_ligands.clear();
             for (const auto& archive_path : ligand_archives) {
                 LigandArchiveReader reader(archive_path);
+                if (skip_archive > 0) {
+                    std::cout << "Skipping ligands in archive " << archive_path << std::endl;
+                    size_t n = reader.skip(skip_archive);
+                    skip_archive -= n;
+                    archive_skipped += n;
+                    std::cout << "Skipped " << archive_skipped << " archive ligand(s)"
+                              << std::endl;
+                }
                 std::cout << "Reading ligands from archive " << archive_path << std::endl;
                 std::string member, content;
-                bool more = true;
+                bool more = skip_archive == 0;  // false: archive used up by --skip_ligands
                 while (more) {
                     raw_ligands.clear();
                     while (raw_ligands.size() < ligand_parse_chunk
@@ -1215,10 +1314,12 @@ bug reporting, license agreements, and more information.      \n";
                     if (all_ligands.size() >= (size_t)ligand_batch_limit) {
                         std::cout << "Ligands read from archive(s) so far: "
                                   << archive_ligand_count << std::endl;
-                        dock_ligand_set(v, all_ligands, exhaustiveness, max_memory,
-                                        receptor_atom_numbers, out_dir, num_modes, min_rmsd,
-                                        max_evals, max_step, seed, refine_step, local_only,
-                                        energy_range);
+                        dock_ligand_set(v, all_ligands,
+                                        num_file_inputs + archive_skipped
+                                            + archive_ligand_count - all_ligands.size() + 1,
+                                        exhaustiveness, max_memory, receptor_atom_numbers,
+                                        out_dir, num_modes, min_rmsd, max_evals, max_step, seed,
+                                        refine_step, local_only, energy_range);
                         all_ligands.clear();
                     }
                 }
@@ -1227,12 +1328,20 @@ bug reporting, license agreements, and more information.      \n";
                 std::cout << "Total ligands read from archive(s): " << archive_ligand_count
                           << std::endl;
                 if (!all_ligands.empty())
-                    dock_ligand_set(v, all_ligands, exhaustiveness, max_memory,
-                                    receptor_atom_numbers, out_dir, num_modes, min_rmsd,
-                                    max_evals, max_step, seed, refine_step, local_only,
-                                    energy_range);
+                    dock_ligand_set(v, all_ligands,
+                                    num_file_inputs + archive_skipped + archive_ligand_count
+                                        - all_ligands.size() + 1,
+                                    exhaustiveness, max_memory, receptor_atom_numbers, out_dir,
+                                    num_modes, min_rmsd, max_evals, max_step, seed, refine_step,
+                                    local_only, energy_range);
             }
 #endif
+            if (skip_archive > 0)
+                std::cerr << "WARNING: --skip_ligands " << skip_ligands
+                          << " is larger than the number of input ligands; nothing was docked.\n";
+            if (use_cutoff_score)
+                std::cout << "Score cutoff: " << num_cutoff_passed << " of " << num_cutoff_scored
+                          << " docked ligands scored below " << cutoff_score << std::endl;
             if (top_n_hits) top_n_hits->write_summary(out_dir);
         }
     }

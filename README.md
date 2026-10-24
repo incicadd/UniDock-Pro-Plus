@@ -136,13 +136,30 @@ Notes on `--ligand_archive`:
 * Ligands are processed in archive order, in sets of up to 1,000,000 ligands, so arbitrarily large archives can be screened.
 * A corrupt or truncated archive stops the run with an `Archive error:` message. Results for sets of ligands that were already docked remain in `--dir`.
 
-### Keeping only the top hits
+### Keeping only the top hits, or hits below a score cutoff
 
 For large screens, `--top_n N` keeps output files only for the N best-scoring ligands (ranked by the mode‑1 `REMARK VINA RESULT` score), e.g. `--top_n 1000`. Works with every batch input (`--ligand_index`, `--ligand_dir`, `--ligand_archive`).
 
 * A ligand's file is written as soon as it enters the current top N, and deleted when better ligands push it out, so the output directory never holds more than N result files.
 * At the end of the run, `<dir>/top_n_hits.tsv` lists the kept hits, best first (`rank`, `score`, `file`).
 * If a run is interrupted, the directory holds the top N found so far, but `top_n_hits.tsv` is only written when the run completes.
+
+`--cutoff_score X` writes output files only for ligands whose mode‑1 score is below `X`, e.g. `--cutoff_score -9.0`. The score is compared as printed in `REMARK VINA RESULT` (3 decimals), so a ligand printed as `-9.000` is not written with `--cutoff_score -9.0`.
+
+* Unlike `--top_n`, the cutoff does not depend on the other ligands in the run, so a library split over several runs gives the same hits as one run over the whole library.
+* With both options, only ligands below the cutoff compete for the top N.
+* At the end of the run, udp prints how many docked ligands scored below the cutoff.
+
+### Progress and resuming
+
+`--progress_line N` prints a progress line every N docked ligands (default 0: no progress lines), e.g. with `--progress_line 20000`:
+`Progress: 20000 ligands docked; set 1 (input ligands 1-1000000): 20000 of 999847 docked`.
+A line is also printed when each set is finished. Ligands are read in sets of up to 1,000,000 and docked grouped by size within each set, so the line names the input range of the set being docked rather than an exact input position.
+
+`--skip_ligands N` skips the first N input ligands, e.g. to resume an interrupted run. Inputs are numbered in the order `--ligand_index`, `--ligand_dir`, `--ligand_archive` (archives in the order given), the same numbering as in the progress line. To resume after a crash, skip the ligands of all sets that were finished: if the last completed set covered input ligands 1000001-2000000, use `--skip_ligands 2000000`.
+
+* Skipped archive members are not parsed, but the archive is still decompressed up to that point, which takes a few seconds per million ligands for a `.tar.gz`.
+* Use a new `--dir` when resuming with `--top_n`, since the new run does not know about the files of the earlier run (see above).
 
 ### Performance and GPU memory
 

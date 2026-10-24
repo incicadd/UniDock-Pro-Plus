@@ -1,6 +1,7 @@
 #ifndef VINA_LIGAND_ARCHIVE_H
 #define VINA_LIGAND_ARCHIVE_H
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 
@@ -25,9 +26,16 @@ public:
     // Throws archive_error on a corrupt or truncated archive.
     bool next(std::string& member_name, std::string& content);
 
+    // Skips up to n .pdbqt members (same selection as next()) without copying their content.
+    // Returns the number skipped, less than n only at end of archive.
+    size_t skip(size_t n);
+
 private:
+    bool next_header(std::string& member_name);
+
     struct archive* m_archive;
     std::string m_path;
+    long long m_entry_size = -1;  // size of the current member, -1 if unknown
 };
 
 // "sub/dir/x.pdbqt" -> "sub__dir__x.pdbqt", so outputs (named by basename) do not collide.
