@@ -155,8 +155,8 @@ Each output file holds up to `--num_modes` binding modes (default 9), best first
 ### Progress and resuming
 
 `--progress_line N` prints a progress line every N docked ligands (default 0: no progress lines), e.g. with `--progress_line 20000`:
-`Progress: 20000 ligands docked; set 1 (input ligands 1-1000000): 20000 of 999847 docked`.
-A line is also printed when each set is finished. Ligands are read in sets of up to 1,000,000 and docked grouped by size within each set, so the line names the input range of the set being docked rather than an exact input position.
+`Progress:  20000 ligands docked; set 1 (input ligands 1-1000000):  20000 of 999847 docked in      6m41s`.
+The counts are right-aligned to the width of the set size, and the time is the wall time since the start of the run. A line is also printed when each set is finished. Ligands are read in sets of up to 1,000,000 and docked grouped by size within each set, so the line names the input range of the set being docked rather than an exact input position.
 
 `--skip_ligands N` skips the first N input ligands, e.g. to resume an interrupted run. Inputs are numbered in the order `--ligand_index`, `--ligand_dir`, `--ligand_archive` (archives in the order given), the same numbering as in the progress line. To resume after a crash, skip the ligands of all sets that were finished: if the last completed set covered input ligands 1000001-2000000, use `--skip_ligands 2000000`.
 

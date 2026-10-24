@@ -1,5 +1,8 @@
 #include <cstddef>
+#include <chrono>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>  // ligand paths
 #include <queue>
@@ -279,6 +282,7 @@ struct DockingProgress {
     size_t set_last = 0;
     size_t set_size = 0;   // ligands to dock in the set (failed parses excluded)
     size_t set_docked = 0;
+    std::chrono::steady_clock::time_point run_start = std::chrono::steady_clock::now();
 
     void start_set(size_t first, size_t num_inputs, size_t size) {
         ++set_id;
@@ -292,9 +296,18 @@ struct DockingProgress {
         set_docked += n;
         if (interval == 0 || (total_docked < next_report && set_docked < set_size)) return;
         while (next_report <= total_docked) next_report += interval;
-        std::cout << "Progress: " << total_docked << " ligands docked; set " << set_id
-                  << " (input ligands " << set_first << "-" << set_last << "): " << set_docked
-                  << " of " << set_size << " docked" << std::endl;
+        // counters padded to the width of the set size; elapsed time since the start of the run
+        int width = std::to_string(set_size).size();
+        long long seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                std::chrono::steady_clock::now() - run_start)
+                                .count();
+        std::ostringstream elapsed;
+        elapsed << std::setw(6) << seconds / 60 << "m" << std::setw(2) << std::setfill('0')
+                << seconds % 60 << "s";
+        std::cout << "Progress: " << std::setw(width) << total_docked << " ligands docked; set "
+                  << set_id << " (input ligands " << set_first << "-" << set_last
+                  << "): " << std::setw(width) << set_docked << " of " << set_size
+                  << " docked in " << elapsed.str() << std::endl;
     }
 } docking_progress;
 
