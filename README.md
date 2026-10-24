@@ -152,6 +152,16 @@ For large screens, `--top_n N` keeps output files only for the N best-scoring li
 
 Each output file holds up to `--num_modes` binding modes (default 9), best first; the second and third `REMARK VINA RESULT` columns are RMSDs from mode 1. With several `--reference_ligand` files, the references are combined into one similarity map, so each ligand is still docked once and gets one set of modes. `--pick_highest_score` writes only mode 1 to each file. Unlike `--num_modes 1`, it does not change the search, so mode 1 and its score are the same as without the option.
 
+### Combining results into one SDF
+
+`scripts/udp_results_to_sdf.py` writes the mode‑1 pose of every `*_out.pdbqt` file in one or more output directories to a single SDF, sorted by score (best first). The PDBQT files are only read. It needs RDKit and Meeko, and ligands prepared with Meeko (their `REMARK SMILES` lines are used to restore bond orders and hydrogens).
+
+```bash
+python scripts/udp_results_to_sdf.py ./results_chunk01 ./results_chunk02 -o hits.sdf
+```
+
+Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 score), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). If a `STRUCTURE_ID` occurs in several directories, only its best‑scoring record is kept. Files that cannot be converted are reported and skipped. `-j N` sets the number of worker processes (default: all CPUs).
+
 ### Progress and resuming
 
 `--progress_line N` prints a progress line every N docked ligands (default 0: no progress lines), e.g. with `--progress_line 20000`:
