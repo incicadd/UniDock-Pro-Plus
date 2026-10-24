@@ -235,9 +235,13 @@ private:
 };
 TopNHits *top_n_hits = nullptr;  // set in main when --top_n is given
 
+// --pick_highest_score: write only mode 1; the search still keeps --num_modes poses
+bool pick_highest_score = false;
+
 // Write a docked GPU batch, applying --cutoff_score and --top_n
 void write_batch_results(Vina &v, const std::vector<std::string> &out_names, int num_modes,
                          double energy_range) {
+    if (pick_highest_score) num_modes = 1;
     if (!use_cutoff_score && !top_n_hits) {
         v.write_poses_gpu(out_names, num_modes, energy_range);
         return;
@@ -732,6 +736,9 @@ bug reporting, license agreements, and more information.      \n";
             "cutoff_score", value<double>(&cutoff_score),
             "batch mode: write output files only for ligands whose mode-1 score (REMARK VINA "
             "RESULT) is below this value, e.g. -9.0; can be combined with --top_n")(
+            "pick_highest_score", bool_switch(&pick_highest_score),
+            "write only the best binding mode (mode 1) of each ligand; unlike --num_modes 1, "
+            "this does not change the search")(
             "max_gpu_memory", value<int>(&max_gpu_memory)->default_value(0),
             "maximum gpu memory to use (default=0, use all available GPU memory to optain maximum "
             "batch size)")(
@@ -1125,7 +1132,7 @@ bug reporting, license agreements, and more information.      \n";
                 v.global_search_gpu(exhaustiveness, num_modes, min_rmsd, max_evals,
                                     max_step, 1, (unsigned long long)seed,
                                     refine_step, local_only, true);
-                v.write_poses_gpu({out_name}, num_modes, energy_range);
+                v.write_poses_gpu({out_name}, pick_highest_score ? 1 : num_modes, energy_range);
             }
         } else if (vm.count("gpu_batch") || vm.count("ligand_index") || vm.count("ligand_dir")
                    || vm.count("ligand_archive")) {

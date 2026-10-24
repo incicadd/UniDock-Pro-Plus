@@ -150,6 +150,8 @@ For large screens, `--top_n N` keeps output files only for the N best-scoring li
 * With both options, only ligands below the cutoff compete for the top N.
 * At the end of the run, udp prints how many docked ligands scored below the cutoff.
 
+Each output file holds up to `--num_modes` binding modes (default 9), best first; the second and third `REMARK VINA RESULT` columns are RMSDs from mode 1. With several `--reference_ligand` files, the references are combined into one similarity map, so each ligand is still docked once and gets one set of modes. `--pick_highest_score` writes only mode 1 to each file. Unlike `--num_modes 1`, it does not change the search, so mode 1 and its score are the same as without the option.
+
 ### Progress and resuming
 
 `--progress_line N` prints a progress line every N docked ligands (default 0: no progress lines), e.g. with `--progress_line 20000`:
