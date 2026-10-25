@@ -160,7 +160,7 @@ Each output file holds up to `--num_modes` binding modes (default 9), best first
 python scripts/udp_results_to_sdf.py ./results_chunk01 ./results_chunk02 -o hits.sdf
 ```
 
-Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 score), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). If a `STRUCTURE_ID` occurs in several directories, only its best‑scoring record is kept. Files that cannot be converted are reported and skipped. `-j N` sets the number of worker processes (default: all CPUs).
+Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 score), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). If a `STRUCTURE_ID` occurs in several directories, only its best‑scoring record is kept. Files that cannot be converted are reported and skipped. `--smiles kekule` writes the `SMILES` property in Kekulé form (explicit single/double bonds) instead of the aromatic SMILES from the PDBQT files (`--smiles aromatic`, the default). `-j N` sets the number of worker processes (default: all CPUs).
 
 ### Progress and resuming
 

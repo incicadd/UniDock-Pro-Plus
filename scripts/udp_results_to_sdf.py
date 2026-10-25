@@ -7,19 +7,20 @@ hydrogens). The PDBQT files are only read.
 
 Each SDF record is named by STRUCTURE_ID and has the properties
     STRUCTURE_ID    file name without "_out.pdbqt" (and without any archive "dir__" prefix)
-    SMILES          SMILES from the PDBQT file
+    SMILES          SMILES from the PDBQT file (aromatic), or its Kekule form with --smiles kekule
     UNIDOCK_SCORE   mode-1 score (REMARK VINA RESULT)
     MW              molecular weight (average, with hydrogens)
     NUM_ROT_BONDS   number of rotatable bonds (RDKit)
 Records are sorted by score, best first. If a STRUCTURE_ID occurs in several inputs (e.g. an
 overlapping rerun), only its best-scoring record is kept.
 
-usage: udp_results_to_sdf.py RESULTS_DIR_OR_PDBQT [...] -o hits.sdf [-j N]
+usage: udp_results_to_sdf.py RESULTS_DIR_OR_PDBQT [...] -o hits.sdf [-j N] [--smiles kekule]
 """
 import argparse
 import glob
 import os
 import sys
+from functools import partial
 from multiprocessing import Pool
 
 from meeko import PDBQTMolecule, RDKitMolCreate
@@ -38,7 +39,15 @@ def structure_id(path):
     return name.split("__")[-1]
 
 
-def convert(path):
+def kekule_smiles(smiles):
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError("cannot parse SMILES %s" % smiles)
+    Chem.Kekulize(mol, clearAromaticFlags=True)
+    return Chem.MolToSmiles(mol, kekuleSmiles=True)
+
+
+def convert(path, smiles_style="aromatic"):
     """Return (score, structure id, molblock with properties) or (None, None, error message)."""
     RDLogger.DisableLog("rdApp.*")
     try:
@@ -53,6 +62,8 @@ def convert(path):
                 break
         if smiles is None:
             return None, None, "no REMARK SMILES line (not prepared with Meeko?)"
+        if smiles_style == "kekule":
+            smiles = kekule_smiles(smiles)
         pdbqt = PDBQTMolecule(text, name=path, skip_typing=True)
         score = pdbqt._pose_data["free_energies"][0]
         mols = RDKitMolCreate.from_pdbqt_mol(pdbqt)
@@ -84,6 +95,9 @@ def main():
     ap.add_argument("-o", "--output", required=True, help="SDF file to write")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count(),
                     help="number of worker processes (default: all CPUs)")
+    ap.add_argument("--smiles", choices=("aromatic", "kekule"), default="aromatic",
+                    help="SMILES property: aromatic (as in the PDBQT files, default) or Kekule "
+                         "form (explicit single/double bonds)")
     args = ap.parse_args()
 
     paths = []
@@ -99,7 +113,8 @@ def main():
 
     best, failed, duplicates = {}, 0, 0  # structure id -> (score, molblock)
     with Pool(max(1, args.jobs)) as pool:
-        for path, (score, sid, result) in zip(paths, pool.imap(convert, paths, chunksize=16)):
+        for path, (score, sid, result) in zip(paths, pool.imap(partial(convert, smiles_style=args.smiles), paths,
+                                                        chunksize=16)):
             if score is None:
                 failed += 1
                 print("WARNING: skipped %s: %s" % (path, result), file=sys.stderr)
