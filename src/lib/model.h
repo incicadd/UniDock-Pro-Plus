@@ -88,6 +88,7 @@ public:
     vecv get_ligand_coords() const;
     std::vector<double> get_ligand_coords();
     vecv get_heavy_atom_movable_coords() const;
+    sz num_movable_heavy_atoms() const;  // excludes hydrogens and dummy atoms (G0-G3, W)
     conf_size get_size() const;
     conf get_initial_conf()
         const;  // torsions = 0, orientations = identity, ligand positions = current

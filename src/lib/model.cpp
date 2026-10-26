@@ -688,6 +688,14 @@ vecv model::get_heavy_atom_movable_coords() const {  // FIXME mv
     return tmp;
 }
 
+sz model::num_movable_heavy_atoms() const {
+    sz n = 0;
+    VINA_FOR(i, num_movable_atoms()) {
+        if (atoms[i].el != EL_TYPE_H && atoms[i].el != EL_TYPE_Dummy) ++n;
+    }
+    return n;
+}
+
 sz model::find_ligand(sz a) const {
     VINA_FOR_IN(i, ligands) {
         if (a >= ligands[i].begin && a < ligands[i].end) return i;

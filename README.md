@@ -150,6 +150,18 @@ For large screens, `--top_n N` keeps output files only for the N best-scoring li
 * With both options, only ligands below the cutoff compete for the top N.
 * At the end of the run, udp prints how many docked ligands scored below the cutoff.
 
+Each pose in an output file has these score lines:
+
+```
+REMARK VINA RESULT:    -9.171      0.000      0.000
+REMARK INTER + INTRA:    -9.171
+REMARK INTER:            -6.005
+REMARK INTRA:            -3.166
+REMARK INTER PER HEAVY ATOM:    -0.240
+```
+
+`INTER` is the interaction with the receptor and/or reference ligands, `INTRA` the ligand's internal energy, and `INTER PER HEAVY ATOM` is `INTER` divided by the number of ligand heavy atoms. The `VINA RESULT` score is `INTER + INTRA` (plus the reference ligand contribution in hybrid mode). In similarity searching, larger flexible ligands can gain a large favourable `INTRA` term by folding onto themselves (e.g. intramolecular stacking of aromatic rings), which then dominates the ranking. `--rank_by inter` or `--rank_by inter_per_heavy_atom` makes `--cutoff_score` and `--top_n` use the mode‑1 `INTER` or `INTER PER HEAVY ATOM` value instead of the `VINA RESULT` score (`--rank_by total`, the default), e.g. `--rank_by inter --cutoff_score -7.0`. The poses within each file are still ordered by the `VINA RESULT` score, and `top_n_hits.tsv` names the score it ranked by in its header.
+
 Each output file holds up to `--num_modes` binding modes (default 9), best first; the second and third `REMARK VINA RESULT` columns are RMSDs from mode 1. With several `--reference_ligand` files, the references are combined into one similarity map, so each ligand is still docked once and gets one set of modes. `--pick_highest_score` writes only mode 1 to each file. Unlike `--num_modes 1`, it does not change the search, so mode 1 and its score are the same as without the option.
 
 ### Combining results into one SDF
@@ -160,7 +172,7 @@ Each output file holds up to `--num_modes` binding modes (default 9), best first
 python scripts/udp_results_to_sdf.py ./results_chunk01 ./results_chunk02 -o hits.sdf
 ```
 
-Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 score), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). If a `STRUCTURE_ID` occurs in several directories, only its best‑scoring record is kept. Files that cannot be converted are reported and skipped. `--smiles kekule` writes the `SMILES` property in Kekulé form (explicit single/double bonds) instead of the aromatic SMILES from the PDBQT files (`--smiles aromatic`, the default). `-j N` sets the number of worker processes (default: all CPUs).
+Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 `VINA RESULT` score), `INTER`, `INTRA`, `INTER_PER_HEAVY_ATOM` (mode‑1 values of the `REMARK` lines described above), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). For files written before udp printed `REMARK INTER PER HEAVY ATOM`, `INTER_PER_HEAVY_ATOM` is computed from the printed `INTER` and the heavy atom count, which can differ from udp's value in the last digit. Records are sorted by `UNIDOCK_SCORE`, or by `INTER` or `INTER_PER_HEAVY_ATOM` with `--sort_by inter` or `--sort_by inter_per_heavy_atom` (the names of udp's `--rank_by`). If a `STRUCTURE_ID` occurs in several directories, only its best record by that score is kept. Files that cannot be converted are reported and skipped. `--smiles kekule` writes the `SMILES` property in Kekulé form (explicit single/double bonds) instead of the aromatic SMILES from the PDBQT files (`--smiles aromatic`, the default). `-j N` sets the number of worker processes (default: all CPUs).
 
 ### Progress and resuming
 

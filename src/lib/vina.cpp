@@ -835,6 +835,10 @@ std::string Vina::vina_remarks(const model& m, output_type& pose, fl lb, fl ub) 
            << (pose.inter + pose.intra) << '\n';
     remark << "REMARK INTER:         " << std::setw(9) << std::setprecision(3) << pose.inter << '\n';
     remark << "REMARK INTRA:         " << std::setw(9) << std::setprecision(3) << pose.intra << '\n';
+    sz heavy_atoms = m.num_movable_heavy_atoms();
+    if (heavy_atoms > 0)
+        remark << "REMARK INTER PER HEAVY ATOM: " << std::setw(9) << std::setprecision(3)
+               << pose.inter / heavy_atoms << '\n';
 
     // REFLIG_CONTRIB: reference ligand contribution (hybrid mode only)
     if (hybrid_mode && std::fabs(pose.reflig_contrib) > 1e-9) {

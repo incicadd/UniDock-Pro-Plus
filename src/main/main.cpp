@@ -161,8 +161,22 @@ int predict_peak_memory(int batch_size, int exhaustiveness, int all_atom2_number
 typedef std::pair<std::string, model> named_model;
 std::vector<std::string> gpu_out_name;
 
-// --cutoff_score: write output files only for ligands whose mode-1 score, as printed in
-// REMARK VINA RESULT (3 decimals), is below the cutoff
+// --rank_by: mode-1 score used by --cutoff_score and --top_n: "total" (REMARK VINA RESULT),
+// "inter" (REMARK INTER) or "inter_per_heavy_atom" (REMARK INTER PER HEAVY ATOM)
+std::string rank_by = "total";
+
+double ranking_score(const Vina &v, int ligand_id) {
+    const output_type &pose = v.m_poses_gpu[ligand_id][0];
+    if (rank_by == "inter") return pose.inter;
+    if (rank_by == "inter_per_heavy_atom") {
+        sz heavy_atoms = v.m_model_gpu[ligand_id].num_movable_heavy_atoms();
+        return heavy_atoms > 0 ? pose.inter / heavy_atoms : 0;
+    }
+    return pose.total;
+}
+
+// --cutoff_score: write output files only for ligands whose mode-1 score (see --rank_by), as
+// printed in the REMARK lines (3 decimals), is below the cutoff
 bool use_cutoff_score = false;
 double cutoff_score = 0;
 size_t num_cutoff_scored = 0;  // docked ligands checked against the cutoff
@@ -173,7 +187,7 @@ bool passes_cutoff_score(double score) {
 
 // --top_n: keeps only the N best-scoring ligands' output files on disk. Each ligand's file is
 // written when it enters the top N and deleted when a better ligand pushes it out, so disk
-// usage stays at N files. Ranked by the mode-1 score (REMARK VINA RESULT).
+// usage stays at N files. Ranked by the mode-1 score selected with --rank_by.
 class TopNHits {
 public:
     explicit TopNHits(size_t n) : m_n(n) {}
@@ -187,13 +201,13 @@ public:
         std::reverse(hits.begin(), hits.end());  // best first
         std::string summary = out_dir + "/top_n_hits.tsv";
         ofile f(make_path(summary));
-        f << "rank\tscore\tfile\n";
+        f << "rank\t" << (rank_by == "total" ? "score" : rank_by) << "\tfile\n";
         VINA_RANGE(i, 0, hits.size())
         f << i + 1 << '\t' << std::fixed << std::setprecision(3) << hits[i].score << '\t'
           << get_filename(hits[i].path) << '\n';
         std::cout << "Top-N: kept " << hits.size() << " of " << m_offered
                   << (use_cutoff_score ? " ligands below the score cutoff" : " docked ligands")
-                  << " (requested " << m_n << ")";
+                  << " (requested " << m_n << ", ranked by " << rank_by << " score)";
         if (!hits.empty())
             std::cout << ", scores " << std::fixed << std::setprecision(3) << hits.front().score
                       << " to " << hits.back().score;
@@ -255,7 +269,7 @@ void write_batch_results(Vina &v, const std::vector<std::string> &out_names, int
             std::cerr << "WARNING: Could not find any poses. No poses were written.\n";
             continue;
         }
-        double score = poses[0].total;  // mode 1, as in REMARK VINA RESULT
+        double score = ranking_score(v, i);
         if (use_cutoff_score) {
             ++num_cutoff_scored;
             if (!passes_cutoff_score(score)) continue;
@@ -743,12 +757,17 @@ bug reporting, license agreements, and more information.      \n";
             "inputs are counted in order --ligand_index, --ligand_dir, --ligand_archive "
             "(default=0)")(
             "top_n", value<int>(&top_n)->default_value(0),
-            "batch mode: keep output files only for the N best-scoring ligands (mode-1 score); "
+            "batch mode: keep output files only for the N best-scoring ligands (mode-1 score, "
+            "see --rank_by); "
             "files are deleted when better ligands replace them, and a ranking is written to "
             "<dir>/top_n_hits.tsv (default=0, write all)")(
             "cutoff_score", value<double>(&cutoff_score),
             "batch mode: write output files only for ligands whose mode-1 score (REMARK VINA "
-            "RESULT) is below this value, e.g. -9.0; can be combined with --top_n")(
+            "RESULT, or see --rank_by) is below this value, e.g. -9.0; can be combined with "
+            "--top_n")(
+            "rank_by", value<std::string>(&rank_by)->default_value("total"),
+            "score used by --cutoff_score and --top_n: total (REMARK VINA RESULT), inter "
+            "(REMARK INTER) or inter_per_heavy_atom (REMARK INTER PER HEAVY ATOM)")(
             "pick_highest_score", bool_switch(&pick_highest_score),
             "write only the best binding mode (mode 1) of each ligand; unlike --num_modes 1, "
             "this does not change the search")(
@@ -957,6 +976,10 @@ bug reporting, license agreements, and more information.      \n";
         docking_progress.interval = progress_line;
         docking_progress.next_report = progress_line;
         use_cutoff_score = vm.count("cutoff_score") > 0;
+        if (rank_by != "total" && rank_by != "inter" && rank_by != "inter_per_heavy_atom") {
+            std::cerr << "ERROR: --rank_by must be total, inter or inter_per_heavy_atom.\n";
+            exit(EXIT_FAILURE);
+        }
         if (use_cutoff_score && (vm.count("ligand") || score_only)) {
             std::cerr << "WARNING: --cutoff_score only applies to batch docking; it is ignored "
                          "with --ligand and --score_only.\n";
@@ -1361,7 +1384,8 @@ bug reporting, license agreements, and more information.      \n";
                           << " is larger than the number of input ligands; nothing was docked.\n";
             if (use_cutoff_score)
                 std::cout << "Score cutoff: " << num_cutoff_passed << " of " << num_cutoff_scored
-                          << " docked ligands scored below " << cutoff_score << std::endl;
+                          << " docked ligands scored below " << cutoff_score << " ("
+                          << rank_by << " score)" << std::endl;
             if (top_n_hits) top_n_hits->write_summary(out_dir);
         }
     }
