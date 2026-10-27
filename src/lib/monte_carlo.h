@@ -19,6 +19,7 @@ struct monte_carlo {
     unsigned num_of_ligands;
     bool local_only;
     unsigned thread = 2048;  // for CUDA parallel option, num_of_ligands * threads_per_ligand
+    fl glue_weight = 0;      // weight of the macrocycle closure (linear attraction) term
     
     // T = 600K, R = 2cal/(K*mol) -> temperature = RT = 1.2;  global_steps = 50*lig_atoms = 2500
     monte_carlo()
@@ -59,6 +60,7 @@ struct monte_carlo_template {
     unsigned num_of_ligands;
     bool local_only;
     unsigned thread = 2048;  // for CUDA parallel option, num_of_ligands * threads_per_ligand
+    fl glue_weight = 0;      // weight of the macrocycle closure (linear attraction) term
     
     // T = 600K, R = 2cal/(K*mol) -> temperature = RT = 1.2;  global_steps = 50*lig_atoms = 2500
     monte_carlo_template()

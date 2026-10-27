@@ -1404,6 +1404,7 @@ void Vina::global_search_gpu(const int exhaustiveness, const int n_poses, const 
     mc.min_rmsd = min_rmsd;
     mc.num_saved_mins = n_poses;
     mc.hunt_cap = vec(10, 10, 10);
+    mc.glue_weight = glue_weight();
     mc.threads_per_ligand = exhaustiveness;
     mc.num_of_ligands = num_of_ligands;
     mc.thread = exhaustiveness * num_of_ligands;

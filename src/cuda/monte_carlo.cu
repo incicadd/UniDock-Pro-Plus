@@ -208,6 +208,7 @@ __host__ void monte_carlo::mc_stream(
     helper.num_of_ligands = num_of_ligands;
     helper.local_only = local_only;
     helper.thread = thread;
+    helper.glue_weight = glue_weight;
     helper.run_search<DefaultConfig>(m_gpu, out_gpu, p_gpu, m_data_list_gpu,
                                      ig, corner1, corner2, generator, verbosity, seed);
 }
@@ -257,6 +258,7 @@ __host__ void monte_carlo::operator()(
     helper.num_of_ligands = num_of_ligands;
     helper.local_only = local_only;
     helper.thread = thread;
+    helper.glue_weight = glue_weight;
     helper.run_search<DefaultConfig>(m_gpu, out_gpu, p_gpu, m_data_list_gpu,
                                      ig, corner1, corner2, generator, verbosity, seed);
 }
@@ -511,11 +513,20 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                 }
             }
 
-            m_cuda->ligand.pairs.num_pairs = m.ligands[0].pairs.size();
+            // Intramolecular pairs, followed by the macrocycle closure pairs (G0-CG0 etc.) that
+            // keep flexible rings closed during the search. The GPU looks up pair energies by
+            // atom pair, so type_pair_index is free to mark closure pairs (-1); their linear
+            // attraction is computed directly, since the lookup table ends at the 8 A cutoff.
+            interacting_pairs gpu_pairs = m.ligands[0].pairs;
+            const interacting_pairs &glue_pairs = m.get_glue_pairs();
+            gpu_pairs.insert(gpu_pairs.end(), glue_pairs.begin(), glue_pairs.end());
+            assert(gpu_pairs.size() <= Config::MAX_NUM_OF_LIG_PAIRS_);
+            m_cuda->ligand.pairs.num_pairs = gpu_pairs.size();
             for (int i = 0; i < m_cuda->ligand.pairs.num_pairs; i++) {
-                m_cuda->ligand.pairs.type_pair_index[i] = m.ligands[0].pairs[i].type_pair_index;
-                m_cuda->ligand.pairs.a[i] = m.ligands[0].pairs[i].a;
-                m_cuda->ligand.pairs.b[i] = m.ligands[0].pairs[i].b;
+                bool glue = i >= (int)m.ligands[0].pairs.size();
+                m_cuda->ligand.pairs.type_pair_index[i] = glue ? -1 : gpu_pairs[i].type_pair_index;
+                m_cuda->ligand.pairs.a[i] = gpu_pairs[i].a;
+                m_cuda->ligand.pairs.b[i] = gpu_pairs[i].b;
             }
             m_cuda->ligand.begin = m.ligands[0].begin;  // 0
             m_cuda->ligand.end = m.ligands[0].end;      // 29
@@ -632,6 +643,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             p_cuda->factor = p.m_factor;
             p_cuda->n = p.m_n;
             p_cuda->m_data_size = p.m_data.m_data.size();
+            p_cuda->glue_weight = glue_weight;
             checkCUDA(cudaMemcpy(p_cuda_gpu + l, p_cuda, sizeof(p_cuda_t_<Config>), cudaMemcpyHostToDevice));
             checkCUDA(cudaMemcpy(&(p_cuda_gpu[l].m_data), &(m_data_list_gpu[l].p_data),
                                  sizeof(p_m_data_cuda_t_<Config> *),

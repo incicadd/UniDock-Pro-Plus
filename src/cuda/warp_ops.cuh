@@ -253,6 +253,19 @@ __device__ __forceinline__ void m_cuda_init_with_m_cuda_warp(cg::thread_block_ti
     tile.sync();
 }
 
+// Grid map used for XS atom type t, as in the CPU grid (cache::eval): the macrocycle closure
+// dummies G0-G3 have no grid interaction (-1), the closure carbons CG0-CG3 use the C_H / C_P maps
+__device__ __forceinline__ int closure_grid_type(int t) {
+    if (t == XS_TYPE_G0 || t == XS_TYPE_G1 || t == XS_TYPE_G2 || t == XS_TYPE_G3) return -1;
+    if (t == XS_TYPE_C_H_CG0 || t == XS_TYPE_C_H_CG1 || t == XS_TYPE_C_H_CG2
+        || t == XS_TYPE_C_H_CG3)
+        return XS_TYPE_C_H;
+    if (t == XS_TYPE_C_P_CG0 || t == XS_TYPE_C_P_CG1 || t == XS_TYPE_C_P_CG2
+        || t == XS_TYPE_C_P_CG3)
+        return XS_TYPE_C_P;
+    return t;
+}
+
 template <unsigned int TileSize, typename Config = DefaultConfig>
 __device__ __forceinline__ float ig_eval_deriv_warp(cg::thread_block_tile<TileSize> &tile,
                                                     output_type_cuda_t_<Config> *x, const float v,
@@ -263,7 +276,8 @@ __device__ __forceinline__ float ig_eval_deriv_warp(cg::thread_block_tile<TileSi
     int nat = num_atom_types(ig_cuda_gpu->atu);
     for (int i = tile.thread_rank(); i < m_cuda_gpu->m_num_movable_atoms; i += tile.num_threads()) {
         int t = m_cuda_gpu->atoms[i].types[ig_cuda_gpu->atu];
-        if (t >= nat) {
+        if (ig_cuda_gpu->atu == atom_type::XS && t < nat) t = closure_grid_type(t);
+        if (t < 0 || t >= nat) {
             m_cuda_gpu->minus_forces.coords[i][0] = 0.0f;
             m_cuda_gpu->minus_forces.coords[i][1] = 0.0f;
             m_cuda_gpu->minus_forces.coords[i][2] = 0.0f;
@@ -289,15 +303,13 @@ template <unsigned int TileSize, typename Config = DefaultConfig> __device__ __f
 
     for (int i = tile.thread_rank(); i < pairs->num_pairs; i += tile.num_threads()) {
         int ai = pairs->a[i], bi = pairs->b[i];
-        int index = pairs->a[i] + pairs->b[i] * (pairs->b[i] + 1) / 2;
         float r[3] = {m_coords->coords[bi][0] - m_coords->coords[ai][0],
                       m_coords->coords[bi][1] - m_coords->coords[ai][1],
                       m_coords->coords[bi][2] - m_coords->coords[ai][2]};
         float r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
 
-        if (r2 < p_cuda_gpu->m_cutoff_sqr) {
-            float tmp[2];
-            p_eval_deriv<Config>(tmp, index, r2, p_cuda_gpu, epsilon_fl);
+        float tmp[2];
+        if (pair_eval_deriv<Config>(tmp, pairs, i, r2, p_cuda_gpu, epsilon_fl)) {
             float force[3] = {r[0] * tmp[1], r[1] * tmp[1], r[2] * tmp[1]};
             curl(&tmp[0], force, v, epsilon_fl);
             e += tmp[0];

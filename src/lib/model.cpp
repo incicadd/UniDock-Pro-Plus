@@ -626,7 +626,7 @@ sz model::num_internal_pairs() const {
     sz tmp = 0;
     VINA_FOR_IN(i, ligands)
     tmp += ligands[i].pairs.size();
-    return tmp;
+    return tmp + glue_pairs.size();  // the GPU search evaluates the glue pairs with these
 }
 
 szv model::get_movable_atom_types(atom_type::t atom_typing_used_) const {

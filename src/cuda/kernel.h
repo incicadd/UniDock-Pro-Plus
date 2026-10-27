@@ -237,6 +237,7 @@ struct p_cuda_t_ {
     int n;
     float factor;
     int m_data_size;
+    float glue_weight;  // linear attraction of macrocycle closure pairs (type_pair_index -1)
     p_m_data_cuda_t_<Config> *m_data;
 } ;
 template <typename Config>
@@ -245,6 +246,7 @@ struct p_cuda_t_cpu_ {
     int n;
     float factor;
     int m_data_size;
+    float glue_weight;  // linear attraction of macrocycle closure pairs (type_pair_index -1)
     p_m_data_cuda_t_<Config> m_data[Config::MAX_P_DATA_M_DATA_SIZE_];
 } ;
 

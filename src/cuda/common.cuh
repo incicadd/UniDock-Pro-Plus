@@ -603,6 +603,26 @@ __device__ __forceinline__ void p_eval_deriv(float *out, int type_pair_index, fl
     out[1] = dor;
 }
 
+// Energy (out[0]) and dE/dr / r (out[1]) of pair i at squared distance r2; false beyond the
+// cutoff. Macrocycle closure pairs (type_pair_index -1) get the linear attraction
+// glue_weight * r up to 20 A, as in Vina, instead of the lookup table, which ends at the cutoff.
+template<typename Config = DefaultConfig>
+__device__ __forceinline__ bool pair_eval_deriv(float *out, const lig_pairs_cuda_t_<Config> *pairs,
+                                                int i, float r2, p_cuda_t_<Config> *p_cuda_gpu,
+                                                const float epsilon_fl) {
+    if (pairs->type_pair_index[i] < 0) {
+        if (r2 >= 20.0f * 20.0f) return false;
+        float r = sqrtf(r2);
+        out[0] = p_cuda_gpu->glue_weight * r;
+        out[1] = r > epsilon_fl ? p_cuda_gpu->glue_weight / r : 0.0f;
+        return true;
+    }
+    if (r2 >= p_cuda_gpu->m_cutoff_sqr) return false;
+    int a = pairs->a[i], b = pairs->b[i];
+    p_eval_deriv<Config>(out, a + b * (b + 1) / 2, r2, p_cuda_gpu, epsilon_fl);
+    return true;
+}
+
 __device__ __forceinline__ void curl(float *e, float *deriv, float v, const float epsilon_fl) {
     if (*e > 0 && not_max_gpu(v)) {
         float tmp = (v < epsilon_fl) ? 0 : (v / (v + *e));
@@ -621,7 +641,6 @@ __device__ __forceinline__ float eval_interacting_pairs_deriv(
     float e = 0;
     for (int i = 0; i < pairs->num_pairs; i++) {
         const int ip[3] = {pairs->type_pair_index[i], pairs->a[i], pairs->b[i]};
-        int index = pairs->a[i] + pairs->b[i] * (pairs->b[i] + 1) / 2;
         float coords_b[3]
             = {m_coords->coords[ip[2]][0], m_coords->coords[ip[2]][1], m_coords->coords[ip[2]][2]};
         float coords_a[3]
@@ -630,9 +649,8 @@ __device__ __forceinline__ float eval_interacting_pairs_deriv(
             = {coords_b[0] - coords_a[0], coords_b[1] - coords_a[1], coords_b[2] - coords_a[2]};
         float r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
 
-        if (r2 < p_cuda_gpu->m_cutoff_sqr) {
-            float tmp[2];
-            p_eval_deriv<Config>(tmp, index, r2, p_cuda_gpu, epsilon_fl);
+        float tmp[2];
+        if (pair_eval_deriv<Config>(tmp, pairs, i, r2, p_cuda_gpu, epsilon_fl)) {
             float force[3] = {r[0] * tmp[1], r[1] * tmp[1], r[2] * tmp[1]};
             curl(&tmp[0], force, v, epsilon_fl);
             e += tmp[0];

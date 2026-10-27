@@ -71,6 +71,7 @@ Run `./udp --help` for the full set of options. Minimal, reproducible examples a
   * One or more archives (`--ligand_archive`) of `.pdbqt` files: `.tar`, `.tar.gz`/`.tgz`, `.tar.xz`, `.tar.zst`, `.zip`, ... (see below)
 
   Ligands that fail to parse, or exceed 150 atoms or 48 torsions, are reported and skipped.
+  Flexible macrocycles as written by Meeko (by default rings of 7 or more atoms, opened at a `CG0`–`CG0` bond with `G0` dummy atoms) are kept closed during the search by the linear attraction term (`--weight_glue`, default 50), as in AutoDock Vina 1.2.
 * **Ligand (single):** `--ligand lig.pdbqt`, optionally with `--out poses.pdbqt` (default: `lig_out.pdbqt` next to the input). Cannot be combined with batch inputs.
 * **Reference ligand(s) (for similarity searching or hybrid docking):**
   * Single reference: `--reference_ligand ref.pdbqt`

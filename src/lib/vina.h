@@ -153,6 +153,7 @@ public:
     mc.min_rmsd = min_rmsd;
     mc.num_saved_mins = n_poses;
     mc.hunt_cap = vec(10, 10, 10);
+    mc.glue_weight = glue_weight();
     mc.threads_per_ligand = exhaustiveness;
     mc.num_of_ligands = num_of_ligands;
     mc.thread = exhaustiveness * num_of_ligands;
@@ -229,6 +230,11 @@ public:
     std::function<void(double)>* m_progress_callback;
 
     std::string vina_remarks(const model& m, output_type& pose, fl lb, fl ub);
+    // weight of the linear attraction (macrocycle closure) term, the last potential of the
+    // Vina and Vinardo scoring functions
+    fl glue_weight() const {
+        return m_scoring_function->m_weights[m_scoring_function->m_num_potentials - 1];
+    }
     output_container remove_redundant(const output_container& in, fl min_rmsd);
     void refine_and_score_poses_gpu(std::vector<output_container>& poses_gpu, int num_of_ligands,
                                     double min_rmsd, int refine_step);
