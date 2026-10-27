@@ -15,6 +15,10 @@ Each SDF record is named by STRUCTURE_ID and has the properties
                     heavy atom count for files written before udp printed this line)
     MW              molecular weight (average, with hydrogens)
     NUM_ROT_BONDS   number of rotatable bonds (RDKit)
+plus one property per other "REMARK <NAME>: <value>" line in the PDBQT file, e.g. "REMARK ID:   XYZ123"
+gives the property ID (lines added at ligand preparation; udp copies them to its output). udp's
+score lines, Meeko's "REMARK Flexibility Score:" and REMARKs named like a property above are not
+added.
 Records are sorted by score, best first: UNIDOCK_SCORE, or INTER or INTER_PER_HEAVY_ATOM with
 --sort_by (same names as udp --rank_by). If a STRUCTURE_ID occurs in several inputs (e.g. an
 overlapping rerun), only its best-scoring record is kept.
@@ -40,6 +44,9 @@ PROPERTIES = ["STRUCTURE_ID", "SMILES", "UNIDOCK_SCORE", "INTER", "INTRA", "INTE
 SORT_KEYS = {"total": "UNIDOCK_SCORE", "inter": "INTER", "inter_per_heavy_atom": "INTER_PER_HEAVY_ATOM"}
 REMARKS = {"UNIDOCK_SCORE": "REMARK VINA RESULT:", "INTER": "REMARK INTER:",
            "INTRA": "REMARK INTRA:", "INTER_PER_HEAVY_ATOM": "REMARK INTER PER HEAVY ATOM:"}
+# REMARK <NAME>: lines written by udp or Meeko (macrocycles), not turned into extra properties
+UDP_REMARKS = {"VINA RESULT", "INTER + INTRA", "INTER", "INTRA", "INTER PER HEAVY ATOM",
+               "REFLIG_CONTRIB", "Flexibility Score"}
 
 
 def structure_id(path):
@@ -65,7 +72,7 @@ def convert(path, smiles_style="aromatic", sort_by="total"):
     try:
         with open(path) as f:
             text = f.read()
-        smiles, scores = None, {}
+        smiles, scores, extra = None, {}, {}
         for line in text.splitlines():  # mode 1 only
             if line.startswith("ENDMDL"):
                 break
@@ -74,6 +81,12 @@ def convert(path, smiles_style="aromatic", sort_by="total"):
             for key, remark in REMARKS.items():
                 if line.startswith(remark) and key not in scores:
                     scores[key] = line[len(remark):].split()[0]
+            if line.startswith("REMARK ") and ":" in line:
+                name, value = line[len("REMARK "):].split(":", 1)
+                name = name.strip()
+                if (name and name not in UDP_REMARKS and name not in PROPERTIES
+                        and name not in extra):
+                    extra[name] = value.strip()
         if smiles is None:
             return None, None, "no REMARK SMILES line (not prepared with Meeko?)"
         if smiles_style == "kekule":
@@ -100,9 +113,11 @@ def convert(path, smiles_style="aromatic", sort_by="total"):
             mol.SetProp(key, scores[key])
         mol.SetProp("MW", "%.2f" % Descriptors.MolWt(mol))
         mol.SetProp("NUM_ROT_BONDS", str(rdMolDescriptors.CalcNumRotatableBonds(mol)))
+        for name, value in extra.items():
+            mol.SetProp(name, value)
         out = io.StringIO()
         writer = Chem.SDWriter(out)
-        writer.SetProps(PROPERTIES)
+        writer.SetProps(PROPERTIES + list(extra))
         writer.write(mol)
         writer.close()
         return float(scores[SORT_KEYS[sort_by]]), sid, out.getvalue()
