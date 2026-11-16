@@ -536,6 +536,7 @@ void Vina::set_reference_ligands(const std::vector<std::string>& reference_ligan
     atom_type::t atom_typing = m_scoring_function->get_atom_typing();
 
     reference_ligand_models.clear();
+    reference_ligand_names = reference_ligand_filenames;
     for (const auto& filename : reference_ligand_filenames) {
         if (filename.empty()) {
             std::cerr << "ERROR: one of the reference_ligand filenames is empty.\n";
@@ -565,6 +566,49 @@ void Vina::compute_ligand_maps(cache& ligand_grid, const std::vector<model>& lig
     if (ligand_models.empty()) {
         std::cerr << "ERROR: No reference ligand models provided for computing ligand maps.\n";
         exit(EXIT_FAILURE);
+    }
+
+    // Only the part of a reference ligand inside the grid box shapes the similarity map. A
+    // reference that lies outside it leaves the map empty, which silently gives INTER == 0 for
+    // every ligand, so say so instead of searching against nothing.
+    for (size_t ref_idx = 0; ref_idx < ligand_models.size(); ++ref_idx) {
+        const atomv& ligatoms = ligand_models[ref_idx].get_atoms();
+        if (ligatoms.empty()) continue;
+        size_t inside = 0;
+        vec centroid(0, 0, 0);
+        for (const auto& a : ligatoms) {
+            bool in_box = true;
+            VINA_FOR_IN(i, gd)
+                if (a.coords[i] < gd[i].begin || a.coords[i] > gd[i].end) in_box = false;
+            if (in_box) ++inside;
+            centroid += a.coords;
+        }
+        centroid *= 1 / (fl)ligatoms.size();
+        std::string name = ref_idx < reference_ligand_names.size()
+                               ? reference_ligand_names[ref_idx]
+                               : "#" + std::to_string(ref_idx + 1);
+        if (inside == 0) {
+            std::cerr << "ERROR: reference ligand " << name
+                      << " lies entirely outside the grid box, so the similarity map would be "
+                         "empty and every INTER score 0.\n"
+                      << "       Its atoms are centred at " << std::fixed << std::setprecision(2)
+                      << centroid[0] << ' ' << centroid[1] << ' ' << centroid[2]
+                      << ", the box covers " << gd[0].begin << ".." << gd[0].end << ' '
+                      << gd[1].begin << ".." << gd[1].end << ' ' << gd[2].begin << ".."
+                      << gd[2].end << ".\n"
+                      << "       Move the box onto the reference ligand (--center_x " << centroid[0]
+                      << " --center_y " << centroid[1] << " --center_z " << centroid[2]
+                      << ") or translate the ligand into the box.\n";
+            exit(EXIT_FAILURE);
+        }
+        if (inside < ligatoms.size()) {
+            std::cerr << "WARNING: " << ligatoms.size() - inside << " of " << ligatoms.size()
+                      << " atoms of reference ligand " << name
+                      << " are outside the grid box; only the part inside shapes the similarity "
+                         "map. Consider a larger --size_x/y/z or a box centred at "
+                      << std::fixed << std::setprecision(2) << centroid[0] << ' ' << centroid[1]
+                      << ' ' << centroid[2] << ".\n";
+        }
     }
 
     const size_t num_ref_ligs = ligand_models.size();

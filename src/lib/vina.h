@@ -256,6 +256,7 @@ public:
     bool m_zero_guard;  // enable zero-guard in hybrid mode (default: true)
 
     std::vector<model> reference_ligand_models;  // multiple reference ligands
+    std::vector<std::string> reference_ligand_names;  // their file names, for messages
     size_t num_reference_ligands;                // count of reference ligands
     bool reference_ligand_initialized;
 

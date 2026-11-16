@@ -212,6 +212,8 @@ The counts are right-aligned to the width of the set size, and the time is the w
 
 ### Ligand similarity searching
 
+> **Important:** the grid box must contain the reference ligand(s). Only the part of a reference inside the box shapes the similarity map, so a reference that lies outside it leaves the map empty and every `INTER` score 0. The box in the examples below is centred at the origin, which assumes reference ligands whose own coordinates are centred there; for a ligand taken from a crystal structure, either centre the box on it (`--center_x/y/z` at its centroid) or translate it to the origin. udp stops with the needed `--center_x/y/z` if a reference lies entirely outside the box, and warns if only part of it does.
+
 With a single reference ligand:
 
 ```bash
