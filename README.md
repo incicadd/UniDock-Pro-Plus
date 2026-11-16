@@ -163,6 +163,23 @@ REMARK INTER PER HEAVY ATOM:    -0.240
 
 `INTER` is the interaction with the receptor and/or reference ligands, `INTRA` the ligand's internal energy, and `INTER PER HEAVY ATOM` is `INTER` divided by the number of ligand heavy atoms. The `VINA RESULT` score is `INTER + INTRA` (plus the reference ligand contribution in hybrid mode). In similarity searching, larger flexible ligands can gain a large favourable `INTRA` term by folding onto themselves (e.g. intramolecular stacking of aromatic rings), which then dominates the ranking. `--rank_by inter` or `--rank_by inter_per_heavy_atom` makes `--cutoff_score` and `--top_n` use the mode‑1 `INTER` or `INTER PER HEAVY ATOM` value instead of the `VINA RESULT` score (`--rank_by total`, the default), e.g. `--rank_by inter --cutoff_score -7.0`. The poses within each file are still ordered by the `VINA RESULT` score, and `top_n_hits.tsv` names the score it ranked by in its header.
 
+#### Self-docking of the reference ligand(s)
+
+With `--reference_ligand`, each reference ligand is docked against the map built from the reference ligand(s) before the library ligands are read, and reported on stdout:
+
+```
+Self-docking of the reference ligand(s):
+
+aa2ar_xtal_lig.pdbqt
+REMARK VINA RESULT:   -27.342      0.000      0.000
+REMARK INTER + INTRA:   -27.342
+REMARK INTER:           -27.026
+REMARK INTRA:            -0.315
+REMARK INTER PER HEAVY ATOM:    -1.126
+```
+
+One such block is written per reference ligand, giving the score a ligand reaches against its own map as a reference point for the hit scores. No pose files are written for these runs, the output directory holds only the library ligands, and the self-docked references take part in neither `--cutoff_score` nor `--top_n`. With several references the map is the combination of all of them, so each one scores lower than it would on its own.
+
 Each output file holds up to `--num_modes` binding modes (default 9), best first; the second and third `REMARK VINA RESULT` columns are RMSDs from mode 1. With several `--reference_ligand` files, the references are combined into one similarity map, so each ligand is still docked once and gets one set of modes. `--pick_highest_score` writes only mode 1 to each file. Unlike `--num_modes 1`, it does not change the search, so mode 1 and its score are the same as without the option.
 
 ### Combining results into one SDF

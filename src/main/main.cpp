@@ -385,6 +385,43 @@ void template_batch_docking(Vina &v,std::vector<named_model> &all_ligands,std::v
         docking_progress.add_batch(batch_size);
     }
     }
+// Dock each reference ligand against the map built from the reference ligand(s) ("self-docking",
+// a self 3D similarity search in similarity mode) and report it on stdout: the file name followed
+// by the mode-1 REMARK lines from VINA RESULT to SMILES. No pose files are written.
+void self_dock_reference_ligands(Vina &v, const std::vector<std::string> &reference_ligand_names,
+                                 bool keep_H, int exhaustiveness, int num_modes, double min_rmsd,
+                                 int max_evals, int max_step, int seed, int refine_step,
+                                 double energy_range) {
+    std::cout << "\nSelf-docking of the reference ligand(s):" << std::endl;
+    for (const auto &name : reference_ligand_names) {
+        std::vector<model> ligands;
+        ligands.emplace_back(parse_ligand_from_file_no_failure(
+            name, v.m_scoring_function->get_atom_typing(), keep_H));
+        std::cout << "\n" << name << std::endl;
+        if (ligands[0].ligands.empty()) {
+            std::cout << "WARNING: could not be parsed; not self-docked." << std::endl;
+            continue;
+        }
+        Vina v1(v);  // keeps the maps; the poses stay in this copy
+        v1.m_verbosity = 0;  // only the lines below, no per-pose table
+        v1.enable_gpu();
+        v1.set_ligand_from_object_gpu(ligands);
+        v1.global_search_gpu(exhaustiveness, num_modes, min_rmsd, max_evals, max_step, 1,
+                             (unsigned long long)seed, refine_step, false, true);
+        // The REMARK lines of mode 1, up to and including the plain "REMARK SMILES" line
+        std::istringstream poses(v1.get_poses_gpu(0, 1, energy_range));
+        std::string line;
+        while (std::getline(poses, line)) {
+            if (!starts_with(line, "REMARK")) continue;
+            std::cout << line << "\n";
+            if (starts_with(line, "REMARK SMILES ") && !starts_with(line, "REMARK SMILES IDX"))
+                break;
+        }
+        std::cout << std::flush;
+    }
+    std::cout << std::endl;
+}
+
 // Classify a set of parsed ligands by size and dock each size group in GPU batches
 // first_input: 1-based input number of all_ligands[0], for progress reports
 void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, size_t first_input,
@@ -1282,6 +1319,12 @@ bug reporting, license agreements, and more information.      \n";
             if (max_gpu_memory > 0 && max_gpu_memory < max_memory) {
                 max_memory = (float)max_gpu_memory;
             }
+
+            // Reference ligand(s) against their own map, before the library ligands
+            if (!reference_ligand_names.empty())
+                self_dock_reference_ligands(v, reference_ligand_names, keep_H, exhaustiveness,
+                                            num_modes, min_rmsd, max_evals, max_step, seed,
+                                            refine_step, energy_range);
 
             typedef std::pair<std::string, model> named_model;
             std::vector<named_model> all_ligands;

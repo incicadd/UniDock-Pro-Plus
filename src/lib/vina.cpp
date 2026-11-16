@@ -1424,8 +1424,10 @@ void Vina::global_search_gpu(const int exhaustiveness, const int n_poses, const 
         }
     }
     auto end = std::chrono::system_clock::now();
-    std::cout << "Kernel running time: "
-              << std::chrono::duration_cast<std::chrono::seconds>(end - start).count() << std::endl;
+    if (m_verbosity > 0)
+        std::cout << "Kernel running time: "
+                  << std::chrono::duration_cast<std::chrono::seconds>(end - start).count()
+                  << std::endl;
     done(m_verbosity, 1);
 
     // Docking post-processing and rescoring

@@ -750,7 +750,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     cudaEventSynchronize(stop);
     float msecTotal = 0.0f;
     cudaEventElapsedTime(&msecTotal, start, stop);
-    printf("Time spend on GPU is %f ms\n", msecTotal);
+    if (verbosity > 0) printf("Time spend on GPU is %f ms\n", msecTotal);
 
     /* Convert result data. Can be improved by mapping memory
      */
