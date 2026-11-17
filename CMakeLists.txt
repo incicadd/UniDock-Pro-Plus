@@ -146,6 +146,9 @@ target_include_directories(cuda PUBLIC src/lib src/cuda)
 
 # >>> Main binary (udp)
 add_executable(${VINA_BIN_NAME} src/main/main.cpp)
+# -rdynamic puts the symbol names in the dynamic table, so the backtrace printed on a fatal
+# signal names functions instead of bare addresses
+set_target_properties(${VINA_BIN_NAME} PROPERTIES ENABLE_EXPORTS TRUE)
 target_link_libraries(${VINA_BIN_NAME} PRIVATE
   boost_deps cuda lib
   OpenMP::OpenMP_CXX

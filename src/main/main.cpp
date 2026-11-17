@@ -12,6 +12,11 @@
 #include "utils.h"
 #include "scoring_function.h"
 
+#include <cstring>
+#include <execinfo.h>
+#include <signal.h>
+#include <unistd.h>
+
 #include <cuda_runtime.h>
 #include <device_launch_parameters.h>
 #include "types.cuh"
@@ -23,6 +28,67 @@
 struct usage_error : public std::runtime_error {
     usage_error(const std::string& message) : std::runtime_error(message) {}
 };
+
+// Print a backtrace to stderr when a fatal signal arrives, so that a crash in a long run names
+// the code it happened in even when no (complete) core dump is available. Only async-signal-safe
+// calls are used, and the handler runs on its own stack so that it also works after a stack
+// overflow. The default action is restored and the signal re-raised, so a core is still written.
+namespace {
+void sig_write(const char* s) {
+    ssize_t written = write(STDERR_FILENO, s, strlen(s));
+    (void)written;
+}
+
+void sig_write_hex(unsigned long long v) {
+    char digits[16];
+    int n = 0;
+    if (v == 0) digits[n++] = '0';
+    while (v) {
+        digits[n++] = "0123456789abcdef"[v & 0xf];
+        v >>= 4;
+    }
+    char buf[sizeof(digits) + 3] = {'0', 'x'};
+    for (int i = 0; i < n; ++i) buf[2 + i] = digits[n - 1 - i];
+    buf[2 + n] = '\0';
+    sig_write(buf);
+}
+
+void fatal_signal_handler(int sig, siginfo_t* info, void*) {
+    sig_write("\n*** udp caught ");
+    sig_write(sig == SIGSEGV   ? "SIGSEGV"
+              : sig == SIGBUS  ? "SIGBUS"
+              : sig == SIGFPE  ? "SIGFPE"
+              : sig == SIGILL  ? "SIGILL"
+                               : "SIGABRT");
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        sig_write(" at address ");
+        sig_write_hex((unsigned long long)info->si_addr);
+    }
+    sig_write("\n*** Backtrace (addresses resolve with: addr2line -Cfpe <path to udp> <addr>):\n");
+    void* frames[64];
+    int num_frames = backtrace(frames, sizeof(frames) / sizeof(frames[0]));
+    backtrace_symbols_fd(frames, num_frames, STDERR_FILENO);
+    sig_write("*** End of backtrace\n");
+    raise(sig);  // SA_RESETHAND restored the default action: dump core as usual
+}
+
+void install_fatal_signal_handlers() {
+    static char handler_stack[256 * 1024];  // SIGSTKSZ is not a constant in newer glibc
+    stack_t ss;
+    ss.ss_sp = handler_stack;
+    ss.ss_size = sizeof(handler_stack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, nullptr);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = fatal_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    const int signals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT};
+    for (int sig : signals) sigaction(sig, &sa, nullptr);
+}
+}  // namespace
 
 struct options_occurrence {
     bool some;
@@ -522,6 +588,7 @@ void dock_ligand_set(Vina &v, std::vector<named_model> &all_ligands, size_t firs
 }
 
 int main(int argc, char* argv[]) {
+    install_fatal_signal_handlers();
     using namespace boost::program_options;
     const std::string git_version = VERSION;
     const std::string version_string = "UniDock-Pro " + git_version;
