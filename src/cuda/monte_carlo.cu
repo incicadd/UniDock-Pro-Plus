@@ -493,7 +493,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         output_type tmp(s, 0);
         tmp.c = m.get_initial_conf();
 
-        UDP_CHECK_LIMIT(m.atoms.size(), Config::MAX_NUM_OF_ATOMS_ - 1, "number of atoms");
+        // atoms[] is filled at 0..size-1, so size may reach the array length
+        UDP_CHECK_LIMIT(m.atoms.size(), Config::MAX_NUM_OF_ATOMS_, "number of atoms");
 
         // Preparing ligand data
         DEBUG_PRINTF("prepare ligand data\n");
@@ -550,7 +551,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             m_cuda->ligand.end = m.ligands[0].end;      // 29
             ligand &m_ligand = m.ligands[0];            // Only support one ligand
             DEBUG_PRINTF("m_ligand.end=%lu, DefaultConfig::MAX_NUM_OF_ATOMS=%d\n", m_ligand.end, Config::MAX_NUM_OF_ATOMS_);
-            UDP_CHECK_LIMIT(m_ligand.end, Config::MAX_NUM_OF_ATOMS_ - 1, "last atom index");
+            // end is one past the last atom, so it may reach the array length
+            UDP_CHECK_LIMIT(m_ligand.end, Config::MAX_NUM_OF_ATOMS_, "end of the atom range");
 
             // Store root node
             m_cuda->ligand.rigid.atom_range[0][0] = m_ligand.node.begin;
