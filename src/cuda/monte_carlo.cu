@@ -24,15 +24,16 @@
 // of their limits writes past the end of a struct and corrupts the heap, which only shows up as a
 // crash much later, so the limits are checked in every build: assert() is compiled out here
 // (NDEBUG), and some of the checks used DefaultConfig's larger limits instead of the group's.
-#define UDP_CHECK_LIMIT(value, limit, what)                                                    \
-    do {                                                                                       \
-        if (!((value) <= (limit))) {                                                           \
-            std::cerr << "ERROR: " << (what) << ' ' << (value) << " exceeds the limit "         \
-                      << (limit) << " of this ligand size group (" << __FILE__ << ':'           \
-                      << __LINE__ << "). Please report this ligand.\n";                        \
-            std::exit(EXIT_FAILURE);                                                           \
-        }                                                                                      \
-    } while (0)
+// True (after a warning) when the value does not fit, so that the caller can drop the one ligand
+// rather than lose a run over millions of them. The warning names the file and line because the
+// limit that was hit says more about where the ligand went wrong than the ligand itself does.
+#define UDP_LIMIT_EXCEEDED(value, limit, what)                                                 \
+    ((value) <= (limit)                                                                        \
+         ? false                                                                               \
+         : (std::cerr << "WARNING: skipping a ligand: " << (what) << ' ' << (value)            \
+                      << " exceeds the limit " << (limit) << " of its ligand size group ("     \
+                      << __FILE__ << ':' << __LINE__ << "). Please report this ligand.\n",     \
+            true))
 
 namespace cg = cooperative_groups;
 
@@ -449,10 +450,15 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     struct tmp_struct {
         int start_index = 0;
         int parent_index = 0;
+        bool overflow = false;  // too many rigid bodies for this size group; the caller skips it
         void store_node(tree<segment> &child_ptr, rigid_cuda_t_<Config> &rigid) {
+            if (overflow) return;  // warn once, then unwind the whole recursion
             start_index++;  // start with index 1, index 0 is root node
-            UDP_CHECK_LIMIT(start_index, (int)Config::MAX_NUM_OF_RIGID_ - 1,
-                            "number of rigid bodies");
+            if (UDP_LIMIT_EXCEEDED(start_index, (int)Config::MAX_NUM_OF_RIGID_ - 1,
+                                   "number of rigid bodies")) {
+                overflow = true;
+                return;
+            }
             rigid.parent[start_index] = parent_index;
             rigid.atom_range[start_index][0] = child_ptr.node.begin;
             rigid.atom_range[start_index][1] = child_ptr.node.end;
@@ -481,6 +487,18 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     };
     
 
+    // Ligands dropped because they do not fit their size group. They are marked for the kernel the
+    // same way a parsing failure is, and their poses are left out of the output containers below.
+    std::vector<char> ligand_skipped(num_of_ligands, 0);
+#define UDP_SKIP_LIGAND()                                                                      \
+    do {                                                                                       \
+        ligand_skipped[l] = 1;                                                                 \
+        m_cuda->m_num_movable_atoms = -1;                                                      \
+        checkCUDA(cudaMemcpy(m_cuda_gpu + l, m_cuda, sizeof(m_cuda_t_<Config>),                \
+                             cudaMemcpyHostToDevice));                                         \
+        continue;                                                                              \
+    } while (0)
+
     for (int l = 0; l < num_of_ligands; ++l) {
         DEBUG_PRINTF("total num_of_ligands:%d\n",num_of_ligands);
         DEBUG_PRINTF("num_of_ligands:%d\n",l);
@@ -494,7 +512,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         tmp.c = m.get_initial_conf();
 
         // atoms[] is filled at 0..size-1, so size may reach the array length
-        UDP_CHECK_LIMIT(m.atoms.size(), Config::MAX_NUM_OF_ATOMS_, "number of atoms");
+        if (UDP_LIMIT_EXCEEDED(m.atoms.size(), Config::MAX_NUM_OF_ATOMS_, "number of atoms"))
+            UDP_SKIP_LIGAND();
 
         // Preparing ligand data
         DEBUG_PRINTF("prepare ligand data\n");
@@ -538,8 +557,9 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             interacting_pairs gpu_pairs = m.ligands[0].pairs;
             const interacting_pairs &glue_pairs = m.get_glue_pairs();
             gpu_pairs.insert(gpu_pairs.end(), glue_pairs.begin(), glue_pairs.end());
-            UDP_CHECK_LIMIT(gpu_pairs.size(), Config::MAX_NUM_OF_LIG_PAIRS_,
-                            "number of intramolecular pairs");
+            if (UDP_LIMIT_EXCEEDED(gpu_pairs.size(), Config::MAX_NUM_OF_LIG_PAIRS_,
+                                   "number of intramolecular pairs"))
+                UDP_SKIP_LIGAND();
             m_cuda->ligand.pairs.num_pairs = gpu_pairs.size();
             for (int i = 0; i < m_cuda->ligand.pairs.num_pairs; i++) {
                 bool glue = i >= (int)m.ligands[0].pairs.size();
@@ -552,7 +572,9 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             ligand &m_ligand = m.ligands[0];            // Only support one ligand
             DEBUG_PRINTF("m_ligand.end=%lu, DefaultConfig::MAX_NUM_OF_ATOMS=%d\n", m_ligand.end, Config::MAX_NUM_OF_ATOMS_);
             // end is one past the last atom, so it may reach the array length
-            UDP_CHECK_LIMIT(m_ligand.end, Config::MAX_NUM_OF_ATOMS_, "end of the atom range");
+            if (UDP_LIMIT_EXCEEDED(m_ligand.end, Config::MAX_NUM_OF_ATOMS_,
+                                   "end of the atom range"))
+                UDP_SKIP_LIGAND();
 
             // Store root node
             m_cuda->ligand.rigid.atom_range[0][0] = m_ligand.node.begin;
@@ -581,6 +603,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                 ts.parent_index = 0;  // Start a new branch, whose parent is 0
                 ts.store_node(m_ligand.children[i], m_cuda->ligand.rigid);
             }
+            if (ts.overflow) UDP_SKIP_LIGAND();
             m_cuda->ligand.rigid.num_children = ts.start_index;
             // set children map
             DEBUG_PRINTF("set children map\n");
@@ -617,6 +640,13 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                 flex_torsion_size = tmp.c.flex[0].torsions.size();
             else
                 flex_torsion_size = 0;
+            // Both are the same for every thread of this ligand, so check them once here
+            if (UDP_LIMIT_EXCEEDED(lig_torsion_size, Config::MAX_NUM_OF_LIG_TORSION_,
+                                   "number of ligand torsions"))
+                UDP_SKIP_LIGAND();
+            if (UDP_LIMIT_EXCEEDED(flex_torsion_size, Config::MAX_NUM_OF_FLEX_TORSION_,
+                                   "number of flexible side chain torsions"))
+                UDP_SKIP_LIGAND();
             // std::vector<vec> uniform_data;
             // uniform_data.resize(thread);
 
@@ -628,13 +658,9 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                 }
                 for (int j = 0; j < 3; j++)
                     rand_molec_struc_tmp->position[j] = tmp.c.ligands[0].rigid.position[j];
-                UDP_CHECK_LIMIT(lig_torsion_size, Config::MAX_NUM_OF_LIG_TORSION_,
-                                "number of ligand torsions");
                 for (int j = 0; j < lig_torsion_size; j++)
                     rand_molec_struc_tmp->lig_torsion[j]
                         = tmp.c.ligands[0].torsions[j];  // Only support one ligand
-                UDP_CHECK_LIMIT(flex_torsion_size, Config::MAX_NUM_OF_FLEX_TORSION_,
-                                "number of flexible side chain torsions");
                 for (int j = 0; j < flex_torsion_size; j++)
                     rand_molec_struc_tmp->flex_torsion[j]
                         = tmp.c.flex[0].torsions[j];  // Only support one flex
@@ -672,6 +698,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                                  cudaMemcpyHostToDevice));  // check if fl == float
         }
     }
+#undef UDP_SKIP_LIGAND
 
     /* Prepare data only concerns rigid receptor */
 
@@ -755,7 +782,13 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     for (int l = 0; l < num_of_ligands; ++l) {
     // copy data to m_data on CPU, then to p_gpu[l]
     int pnum = p_gpu[l].m_data.m_data.size();
-    UDP_CHECK_LIMIT(pnum, (int)Config::MAX_P_DATA_M_DATA_SIZE_, "precalculated pair table size");
+    // p_data holds MAX_P_DATA_M_DATA_SIZE_ elements, so a larger pnum would copy past its end
+    if (UDP_LIMIT_EXCEEDED(pnum, (int)Config::MAX_P_DATA_M_DATA_SIZE_,
+                           "precalculated pair table size")) {
+        ligand_skipped[l] = 1;
+        checkCUDA(cudaFree(m_data_list_gpu[l].p_data));
+        continue;
+    }
     checkCUDA(cudaMemcpy(p_data, m_data_list_gpu[l].p_data, sizeof(p_m_data_cuda_t_<Config>) * pnum,
                              cudaMemcpyDeviceToHost));
     checkCUDA(cudaFree(m_data_list_gpu[l].p_data));  // free m_cuda pointers in p_cuda
@@ -787,6 +820,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     DEBUG_PRINTF("result size=%lu\n", result_vina.size());
 
     for (int i = 0; i < thread; ++i) {
+    // A skipped ligand never entered the kernel, so its results slot holds no pose
+    if (ligand_skipped[i / threads_per_ligand]) continue;
     add_to_output_container(out_gpu[i / threads_per_ligand], result_vina[i], min_rmsd,
                                 num_saved_mins);
     }
