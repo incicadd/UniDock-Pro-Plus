@@ -13,6 +13,12 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Keep line numbers in the release build, so the backtrace printed on a fatal signal can be
+# resolved with addr2line. This only grows the binary: the optimisation level and NDEBUG are
+# unchanged, and for nvcc -g covers host code only (device debug would be -G, as in Debug above).
+string(APPEND CMAKE_CXX_FLAGS_RELEASE " -g")
+string(APPEND CMAKE_CUDA_FLAGS_RELEASE " -g")
+
 # >>>>>> Language Configuration Begin
 set(CMAKE_CXX_STANDARD 14)
 

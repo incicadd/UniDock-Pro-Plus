@@ -722,17 +722,31 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         }
         if (tmp_grids[i].m_data.dim0() != 0) {
             ig_cuda_ptr->grids[i].m_i = tmp_grids[i].m_data.dim0();
-            assert(DefaultConfig::MAX_NUM_OF_GRID_MI >= ig_cuda_ptr->grids[i].m_i);
             ig_cuda_ptr->grids[i].m_j = tmp_grids[i].m_data.dim1();
-            assert(DefaultConfig::MAX_NUM_OF_GRID_MJ >= ig_cuda_ptr->grids[i].m_j);
             ig_cuda_ptr->grids[i].m_k = tmp_grids[i].m_data.dim2();
-            assert(DefaultConfig::MAX_NUM_OF_GRID_MK >= ig_cuda_ptr->grids[i].m_k);
 
-            assert(tmp_grids[i].m_data.m_data.size()
-                   == ig_cuda_ptr->grids[i].m_i * ig_cuda_ptr->grids[i].m_j
-                              * ig_cuda_ptr->grids[i].m_k);
+            // m_data is a fixed-size array inside a heap allocation, so a map larger than it
+            // would overwrite the heap. These were assert()s, i.e. absent from a release build.
+            // The point count is the binding limit: it is reached at a box of about 34 Angstrom,
+            // well before any one dimension reaches MAX_NUM_OF_GRID_M{I,J,K}.
+            const size_t points = tmp_grids[i].m_data.m_data.size();
+            if (ig_cuda_ptr->grids[i].m_i > (int)Config::MAX_NUM_OF_GRID_MI_
+                || ig_cuda_ptr->grids[i].m_j > (int)Config::MAX_NUM_OF_GRID_MJ_
+                || ig_cuda_ptr->grids[i].m_k > (int)Config::MAX_NUM_OF_GRID_MK_
+                || points > Config::MAX_NUM_OF_GRID_POINT_) {
+                std::cerr << "ERROR: the grid box needs " << ig_cuda_ptr->grids[i].m_i << " x "
+                          << ig_cuda_ptr->grids[i].m_j << " x " << ig_cuda_ptr->grids[i].m_k
+                          << " = " << points << " map points, more than this build supports ("
+                          << Config::MAX_NUM_OF_GRID_MI_ << " x " << Config::MAX_NUM_OF_GRID_MJ_
+                          << " x " << Config::MAX_NUM_OF_GRID_MK_ << ", at most "
+                          << Config::MAX_NUM_OF_GRID_POINT_
+                          << " points). Please use a smaller --size_x/y/z.\n";
+                std::exit(EXIT_FAILURE);
+            }
+            assert(points == (size_t)ig_cuda_ptr->grids[i].m_i * ig_cuda_ptr->grids[i].m_j
+                                 * ig_cuda_ptr->grids[i].m_k);
             memcpy(ig_cuda_ptr->grids[i].m_data, tmp_grids[i].m_data.m_data.data(),
-                   tmp_grids[i].m_data.m_data.size() * sizeof(fl));
+                   points * sizeof(fl));
         } else {
             ig_cuda_ptr->grids[i].m_i = 0;
             ig_cuda_ptr->grids[i].m_j = 0;
