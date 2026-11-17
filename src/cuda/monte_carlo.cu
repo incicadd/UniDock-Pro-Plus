@@ -6,6 +6,8 @@
 #include "math.h"
 #include "warp_ops.cuh"
 #include <cmath>
+#include <cstdlib>
+#include <iostream>
 #include <vector>
 /* Original Include files */
 #include "cache.h"
@@ -17,6 +19,20 @@
 #include "quasi_newton.h"
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
+
+// The fixed-size GPU structs are chosen per size group (SmallConfig .. MaxConfig). Exceeding one
+// of their limits writes past the end of a struct and corrupts the heap, which only shows up as a
+// crash much later, so the limits are checked in every build: assert() is compiled out here
+// (NDEBUG), and some of the checks used DefaultConfig's larger limits instead of the group's.
+#define UDP_CHECK_LIMIT(value, limit, what)                                                    \
+    do {                                                                                       \
+        if (!((value) <= (limit))) {                                                           \
+            std::cerr << "ERROR: " << (what) << ' ' << (value) << " exceeds the limit "         \
+                      << (limit) << " of this ligand size group (" << __FILE__ << ':'           \
+                      << __LINE__ << "). Please report this ligand.\n";                        \
+            std::exit(EXIT_FAILURE);                                                           \
+        }                                                                                      \
+    } while (0)
 
 namespace cg = cooperative_groups;
 
@@ -435,6 +451,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         int parent_index = 0;
         void store_node(tree<segment> &child_ptr, rigid_cuda_t_<Config> &rigid) {
             start_index++;  // start with index 1, index 0 is root node
+            UDP_CHECK_LIMIT(start_index, (int)Config::MAX_NUM_OF_RIGID_ - 1,
+                            "number of rigid bodies");
             rigid.parent[start_index] = parent_index;
             rigid.atom_range[start_index][0] = child_ptr.node.begin;
             rigid.atom_range[start_index][1] = child_ptr.node.end;
@@ -453,7 +471,6 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             if (child_ptr.children.size() == 0)
                 return;
             else {
-                assert(start_index < DefaultConfig::MAX_NUM_OF_RIGID);
                 int parent_index_tmp = start_index;
                 for (int i = 0; i < child_ptr.children.size(); i++) {
                     this->parent_index = parent_index_tmp;  // Update parent index
@@ -476,7 +493,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         output_type tmp(s, 0);
         tmp.c = m.get_initial_conf();
 
-        assert(m.atoms.size() < DefaultConfig::MAX_NUM_OF_ATOMS);
+        UDP_CHECK_LIMIT(m.atoms.size(), Config::MAX_NUM_OF_ATOMS_ - 1, "number of atoms");
 
         // Preparing ligand data
         DEBUG_PRINTF("prepare ligand data\n");
@@ -520,7 +537,8 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             interacting_pairs gpu_pairs = m.ligands[0].pairs;
             const interacting_pairs &glue_pairs = m.get_glue_pairs();
             gpu_pairs.insert(gpu_pairs.end(), glue_pairs.begin(), glue_pairs.end());
-            assert(gpu_pairs.size() <= Config::MAX_NUM_OF_LIG_PAIRS_);
+            UDP_CHECK_LIMIT(gpu_pairs.size(), Config::MAX_NUM_OF_LIG_PAIRS_,
+                            "number of intramolecular pairs");
             m_cuda->ligand.pairs.num_pairs = gpu_pairs.size();
             for (int i = 0; i < m_cuda->ligand.pairs.num_pairs; i++) {
                 bool glue = i >= (int)m.ligands[0].pairs.size();
@@ -532,7 +550,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
             m_cuda->ligand.end = m.ligands[0].end;      // 29
             ligand &m_ligand = m.ligands[0];            // Only support one ligand
             DEBUG_PRINTF("m_ligand.end=%lu, DefaultConfig::MAX_NUM_OF_ATOMS=%d\n", m_ligand.end, Config::MAX_NUM_OF_ATOMS_);
-            assert(m_ligand.end < Config::MAX_NUM_OF_ATOMS_);
+            UDP_CHECK_LIMIT(m_ligand.end, Config::MAX_NUM_OF_ATOMS_ - 1, "last atom index");
 
             // Store root node
             m_cuda->ligand.rigid.atom_range[0][0] = m_ligand.node.begin;
@@ -608,11 +626,13 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
                 }
                 for (int j = 0; j < 3; j++)
                     rand_molec_struc_tmp->position[j] = tmp.c.ligands[0].rigid.position[j];
-                assert(lig_torsion_size <= Config::MAX_NUM_OF_LIG_TORSION_);
+                UDP_CHECK_LIMIT(lig_torsion_size, Config::MAX_NUM_OF_LIG_TORSION_,
+                                "number of ligand torsions");
                 for (int j = 0; j < lig_torsion_size; j++)
                     rand_molec_struc_tmp->lig_torsion[j]
                         = tmp.c.ligands[0].torsions[j];  // Only support one ligand
-                assert(flex_torsion_size <= Config::MAX_NUM_OF_FLEX_TORSION_);
+                UDP_CHECK_LIMIT(flex_torsion_size, Config::MAX_NUM_OF_FLEX_TORSION_,
+                                "number of flexible side chain torsions");
                 for (int j = 0; j < flex_torsion_size; j++)
                     rand_molec_struc_tmp->flex_torsion[j]
                         = tmp.c.flex[0].torsions[j];  // Only support one flex
@@ -733,6 +753,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     for (int l = 0; l < num_of_ligands; ++l) {
     // copy data to m_data on CPU, then to p_gpu[l]
     int pnum = p_gpu[l].m_data.m_data.size();
+    UDP_CHECK_LIMIT(pnum, (int)Config::MAX_P_DATA_M_DATA_SIZE_, "precalculated pair table size");
     checkCUDA(cudaMemcpy(p_data, m_data_list_gpu[l].p_data, sizeof(p_m_data_cuda_t_<Config>) * pnum,
                              cudaMemcpyDeviceToHost));
     checkCUDA(cudaFree(m_data_list_gpu[l].p_data));  // free m_cuda pointers in p_cuda
