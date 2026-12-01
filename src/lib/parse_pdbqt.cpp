@@ -31,19 +31,32 @@ void add_context(context& c, std::string& str) {
     c.push_back(parsed_line(str, boost::optional<sz>()));
 }
 
+// The characters of str in the 1-based inclusive column range [i, j], trimmed of whitespace.
+// A range that is blank, or that begins past the end of the line, gives an empty string: the
+// caller decides what a missing field means, which it can report far better than this can.
 std::string omit_whitespace(const std::string& str, sz i, sz j) {
     if (i < 1) i = 1;
     if (j < i - 1) j = i - 1;  // i >= 1
-    if (j < str.size()) j = str.size();
+    // Clamp to the line. This was "j < str.size()", which raised j to the end of the line
+    // whenever the requested columns ended before it, so the field read ran past its own last
+    // column: an atom type taken from columns 78-79 absorbed anything that followed on a longer
+    // line. Trailing-whitespace trimming hid it whenever the tail was blank.
+    if (j > str.size()) j = str.size();
 
     // omit leading whitespace
-    while (i <= j && std::isspace(str[i - 1])) ++i;
+    while (i <= j && std::isspace((unsigned char)str[i - 1])) ++i;
 
     // omit trailing whitespace
-    while (i <= j && std::isspace(str[j - 1])) --j;
+    while (i <= j && std::isspace((unsigned char)str[j - 1])) --j;
+
+    // Nothing left: the columns held only whitespace, or the line stopped short of them. Before
+    // this returned, the trimming above could walk i past the end of the string and the check
+    // below then threw internal_error, which in a release build is all the user ever saw -- a
+    // file name and a line number for a pdbqt whose atom type column was simply blank.
+    if (i > j) return std::string();
 
     VINA_CHECK(i - 1 < str.size());
-    VINA_CHECK(j - i + 1 < str.size());
+    VINA_CHECK(j - i + 1 <= str.size());  // a field may legitimately span the whole line
 
     return str.substr(i - 1, j - i + 1);
 }
