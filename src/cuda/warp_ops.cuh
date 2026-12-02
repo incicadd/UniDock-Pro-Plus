@@ -581,6 +581,14 @@ __device__ void bfgs_warp(cg::thread_block_tile<TileSize> &tile, output_type_cud
 
     // write output_type_cuda energy
     x->e = f0;
+
+    // The caller reads x->e and then copies the whole of x tile-wide, so every lane's writes
+    // above -- including the strided ones in the conditional just above -- have to be visible
+    // first. Without this the kernel was intermittently nondeterministic: the same binary and
+    // --seed agreed on all 2,964 ampc scores in four runs out of five and diverged in the
+    // fifth. Pre-Volta hardware reconverged divergent lanes implicitly and hid it; independent
+    // thread scheduling does not.
+    tile.sync();
 }
 __device__ __forceinline__ void set_warp(const output_type_cuda_t *x, rigid_cuda_t *lig_rigid_gpu,
                                          m_coords_cuda_t *m_coords_gpu, const atom_cuda_t *atoms,
