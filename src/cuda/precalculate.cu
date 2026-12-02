@@ -232,14 +232,17 @@ void precalculate_parallel(triangular_matrix_cuda_t *m_data_list_cpu,
     triangular_matrix_cuda_t m_data_cpu_list[thread];
     triangular_matrix_cuda_t m_data_gpu;
     precalculate_element_cuda_t *precalculate_element_list_ptr_gpu;
+    // One allocation per ligand is unavoidable here, because monte_carlo frees them
+    // individually as it copies each table back. The pointer table, though, was being sent
+    // across in one eight-byte cudaMemcpy per ligand -- 2,964 API calls for a single target,
+    // each with full launch latency. It is built on the host now and sent once.
     for (int i = 0; i < thread; ++i) {
         checkCUDA(cudaMalloc(&precalculate_element_list_ptr_gpu,
                              sizeof(precalculate_element_cuda_t) * precalculate_matrix_size[i]));
-        m_data_gpu.p_data = precalculate_element_list_ptr_gpu;
         m_data_cpu_list[i].p_data = precalculate_element_list_ptr_gpu;
-        checkCUDA(cudaMemcpy(m_data_gpu_list + i, &m_data_gpu, sizeof(triangular_matrix_cuda_t),
-                             cudaMemcpyHostToDevice));
     }
+    checkCUDA(cudaMemcpy(m_data_gpu_list, m_data_cpu_list,
+                         sizeof(triangular_matrix_cuda_t) * thread, cudaMemcpyHostToDevice));
 
     // TODO: launch kernel
     DEBUG_PRINTF("launch kernel precalculate_gpu, thread=%d\n", thread);

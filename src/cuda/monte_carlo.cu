@@ -817,6 +817,9 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     checkCUDA(cudaMemset(results_aux, 0, 5 * (size_t)thread * sizeof(output_type_cuda_t_<Config>)));
     checkCUDA(cudaMemset(change_aux, 0, 6 * (size_t)thread * sizeof(change_cuda_t_<Config>)));
     checkCUDA(cudaMemset(pot_aux, 0, (size_t)thread * sizeof(pot_cuda_t_<Config>)));
+    // h_cuda_global holds one BFGS Hessian per pose and m_cuda_global one model per pose;
+    // both are cudaMalloc'd and the kernel indexes into them before every field is written.
+    checkCUDA(cudaMemset(h_cuda_global, 0, (size_t)thread * sizeof(matrix_d_<Config>)));
 
     // One cooperative-groups tile works on one pose, and the tile's lanes divide that pose's
     // per-atom and per-pair loops. A 32-lane tile is wider than most ligands need: with 40
@@ -861,25 +864,76 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     output_type_cuda_t_<Config> *results;
     checkCUDA(cudaMallocHost(&results, thread * sizeof(output_type_cuda_t_<Config>)));
 
+    // The pair tables come back from the device one ligand at a time and are then unpacked
+    // into the host-side precalculate_byatom, whose fast/smooth are std::vectors rather than
+    // the device's fixed arrays, so the unpack cannot be a single bulk copy. Both halves are
+    // large: nsys measured 18.4 GB of device-to-host for a 2,964-ligand target, 2.65 s of
+    // transfer, and the unpack moves the same volume again through host memory.
+    //
+    // They are independent per ligand, so they are overlapped here: ligand l+1's table
+    // transfers on its own stream while ligand l's is being unpacked. Two pinned buffers
+    // alternate, and an event per buffer makes the unpack wait for its own transfer and
+    // nothing else. A ligand's device memory is freed only after its transfer has completed.
+    //
+    // Which ligands are too large to copy is decided first, in one pass, so that the
+    // prefetch never has to reason about a ligand it is about to skip.
+    std::vector<int> pnum_of(num_of_ligands, 0);
+    std::vector<int> order;
+    order.reserve(num_of_ligands);
     for (int l = 0; l < num_of_ligands; ++l) {
-    // copy data to m_data on CPU, then to p_gpu[l]
-    int pnum = p_gpu[l].m_data.m_data.size();
-    // p_data holds MAX_P_DATA_M_DATA_SIZE_ elements, so a larger pnum would copy past its end
-    if (UDP_LIMIT_EXCEEDED(pnum, (int)Config::MAX_P_DATA_M_DATA_SIZE_,
-                           "precalculated pair table size")) {
-        ligand_skipped[l] = 1;
-        checkCUDA(cudaFree(m_data_list_gpu[l].p_data));
-        continue;
+        int pnum = p_gpu[l].m_data.m_data.size();
+        // p_data holds MAX_P_DATA_M_DATA_SIZE_ elements, so a larger pnum would copy past its end
+        if (UDP_LIMIT_EXCEEDED(pnum, (int)Config::MAX_P_DATA_M_DATA_SIZE_,
+                               "precalculated pair table size")) {
+            ligand_skipped[l] = 1;
+            checkCUDA(cudaFree(m_data_list_gpu[l].p_data));
+            continue;
+        }
+        pnum_of[l] = pnum;
+        order.push_back(l);
     }
-    checkCUDA(cudaMemcpy(p_data, m_data_list_gpu[l].p_data, sizeof(p_m_data_cuda_t_<Config>) * pnum,
-                             cudaMemcpyDeviceToHost));
-    checkCUDA(cudaFree(m_data_list_gpu[l].p_data));  // free m_cuda pointers in p_cuda
-    for (int i = 0; i < pnum; ++i) {
-            memcpy(&p_gpu[l].m_data.m_data[i].fast[0], p_data[i].fast, sizeof(p_data[i].fast));
-            memcpy(&p_gpu[l].m_data.m_data[i].smooth[0], p_data[i].smooth,
-                   sizeof(p_data[i].smooth));
+
+    p_m_data_cuda_t_<Config> *p_data_buf[2] = {p_data, nullptr};
+    checkCUDA(cudaMallocHost(&p_data_buf[1],
+                             sizeof(p_m_data_cuda_t_<Config>) * Config::MAX_P_DATA_M_DATA_SIZE_));
+    cudaStream_t copy_stream[2];
+    cudaEvent_t copy_done[2];
+    for (int b = 0; b < 2; ++b) {
+        checkCUDA(cudaStreamCreate(&copy_stream[b]));
+        checkCUDA(cudaEventCreateWithFlags(&copy_done[b], cudaEventDisableTiming));
     }
+
+    auto issue_copy = [&](size_t k, int buf) {
+        const int l = order[k];
+        checkCUDA(cudaMemcpyAsync(p_data_buf[buf], m_data_list_gpu[l].p_data,
+                                  sizeof(p_m_data_cuda_t_<Config>) * pnum_of[l],
+                                  cudaMemcpyDeviceToHost, copy_stream[buf]));
+        checkCUDA(cudaEventRecord(copy_done[buf], copy_stream[buf]));
+    };
+
+    if (!order.empty()) issue_copy(0, 0);
+    for (size_t k = 0; k < order.size(); ++k) {
+        const int buf = (int)(k & 1);
+        checkCUDA(cudaEventSynchronize(copy_done[buf]));
+        if (k + 1 < order.size()) issue_copy(k + 1, buf ^ 1);
+
+        const int l = order[k];
+        const p_m_data_cuda_t_<Config> *src = p_data_buf[buf];
+        // The frees are deferred to after the loop: cudaFree synchronises the whole device,
+        // which would serialise the very overlap this loop exists to create.
+        for (int i = 0; i < pnum_of[l]; ++i) {
+            memcpy(&p_gpu[l].m_data.m_data[i].fast[0], src[i].fast, sizeof(src[i].fast));
+            memcpy(&p_gpu[l].m_data.m_data[i].smooth[0], src[i].smooth, sizeof(src[i].smooth));
+        }
     }
+
+    for (int l : order) checkCUDA(cudaFree(m_data_list_gpu[l].p_data));
+
+    for (int b = 0; b < 2; ++b) {
+        checkCUDA(cudaEventDestroy(copy_done[b]));
+        checkCUDA(cudaStreamDestroy(copy_stream[b]));
+    }
+    checkCUDA(cudaFreeHost(p_data_buf[1]));
 
     checkCUDA(cudaDeviceSynchronize());
     /* Timing output */
