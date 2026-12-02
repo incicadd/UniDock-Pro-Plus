@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "common.cuh"
 #include "curand_kernel.h"
 #include "kernel.h"
@@ -799,11 +800,60 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     CudaMemory<change_cuda_t_<Config>> change_aux(6 * thread);
     CudaMemory<pot_cuda_t_<Config>> pot_aux(thread);
 
-    kernel<Config, 32><<<(thread + 3) / 4, 128>>>(m_cuda_gpu, ig_cuda_gpu, p_cuda_gpu, rand_molec_struc_gpu,
-                               quasi_newton_par_max_steps, mutation_amplitude_float, states, seed,
-                               epsilon_fl_float, hunt_cap_gpu, authentic_v_gpu, results_gpu,
-                               results_aux, change_aux, pot_aux, h_cuda_global, m_cuda_global,
-                               global_steps, num_of_ligands, threads_per_ligand);
+    // These are cudaMalloc'd and were never cleared, and the kernel reads at least one field
+    // of them before writing it, so a run's results depended on whatever the previous kernel
+    // had left in that memory. Two runs of the same library with the same --seed could score
+    // the same ligand differently, which also means a screen's top-N hits were not
+    // reproducible.
+    //
+    // It looked reproducible only by accident: for a given binary the leftover bytes happened
+    // to repeat. Adding two more kernel instantiations below moved the allocations and the
+    // accident stopped holding -- the same binary and seed then agreed on 46 of 2,964 scores,
+    // mean difference 0.30 kcal/mol. Zeroed, three consecutive runs agree on all 2,964.
+    //
+    // The cost is nil: 27.44 s against a 27.09-27.70 s baseline on ampc, inside run-to-run
+    // scatter. Narrowing this to the exact field the kernel reads early, and initialising just
+    // that, would be the tidier fix; clearing the buffers is the correct one.
+    checkCUDA(cudaMemset(results_aux, 0, 5 * (size_t)thread * sizeof(output_type_cuda_t_<Config>)));
+    checkCUDA(cudaMemset(change_aux, 0, 6 * (size_t)thread * sizeof(change_cuda_t_<Config>)));
+    checkCUDA(cudaMemset(pot_aux, 0, (size_t)thread * sizeof(pot_cuda_t_<Config>)));
+
+    // One cooperative-groups tile works on one pose, and the tile's lanes divide that pose's
+    // per-atom and per-pair loops. A 32-lane tile is wider than most ligands need: with 40
+    // atoms, two thirds of the lanes sit idle in the coordinate loops, and the whole tile has
+    // to be resident for one pose. A narrower tile packs more poses into the same warps.
+    //
+    // The kernel is already parametric in the tile width -- every helper strides by
+    // tile.num_threads() and every reduction goes through cg::reduce(tile, ...) -- so the only
+    // thing that has to change with it is the launch geometry: 128 threads per block hold
+    // 128 / TileSize poses.
+    //
+    // Measured on ampc (2,964 ligands, exhaustiveness 128): 27.4 s at 32 lanes, 26.5 s at 16,
+    // 27.1 s at 8. So a narrower tile is worth about 3.5% at best, and it changes scores --
+    // the reduction order moves, energies move with it, and accept/reject decisions diverge
+    // (964 of 2,964 scores identical at 16 lanes, mean difference 0.195 kcal/mol). Not a
+    // trade worth making by default, so 32 stays and UDP_TILE exists only for measurement.
+    // The lesson is that the kernel is not starved by an oversized tile; the GPU's idle time
+    // is host-side work between batches, which is where the remaining gains are.
+#define UDP_LAUNCH_KERNEL(TS)                                                                   \
+    kernel<Config, TS><<<(thread + (128 / (TS)) - 1) / (128 / (TS)), 128>>>(                     \
+        m_cuda_gpu, ig_cuda_gpu, p_cuda_gpu, rand_molec_struc_gpu, quasi_newton_par_max_steps,   \
+        mutation_amplitude_float, states, seed, epsilon_fl_float, hunt_cap_gpu, authentic_v_gpu, \
+        results_gpu, results_aux, change_aux, pot_aux, h_cuda_global, m_cuda_global,             \
+        global_steps, num_of_ligands, threads_per_ligand)
+
+    unsigned tile_width = 32;
+    if (const char *env = std::getenv("UDP_TILE")) {
+        unsigned requested = (unsigned)atoi(env);
+        if (requested == 8 || requested == 16 || requested == 32) tile_width = requested;
+    }
+    DEBUG_PRINTF("tile width=%u, atoms<=%zu\n", tile_width, Config::MAX_NUM_OF_ATOMS_);
+    switch (tile_width) {
+        case 8: UDP_LAUNCH_KERNEL(8); break;
+        case 16: UDP_LAUNCH_KERNEL(16); break;
+        default: UDP_LAUNCH_KERNEL(32); break;
+    }
+#undef UDP_LAUNCH_KERNEL
     checkCUDA(cudaDeviceSynchronize());
     // Device to Host memcpy of precalculated_byatom, copy back data to p_gpu
     p_m_data_cuda_t_<Config> *p_data;
