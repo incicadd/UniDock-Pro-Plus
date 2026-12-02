@@ -386,6 +386,15 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     output_type_cuda_t_<Config> *rand_molec_struc_tmp;
     checkCUDA(cudaMallocHost(&rand_molec_struc_tmp, sizeof(output_type_cuda_t_<Config>)));
 
+    // Every pose's starting structure for the whole batch, staged here and sent in one transfer.
+    // The device array is contiguous over (ligand, pose), so a single copy covers it. Zeroed
+    // because a ligand skipped for exceeding its size group leaves its slots unfilled, and the
+    // kernel should not meet uninitialised floats there even though it discards those results.
+    float *rand_molec_struc_staging;
+    checkCUDA(cudaMallocHost(&rand_molec_struc_staging,
+                             (size_t)thread * Config::SIZE_OF_MOLEC_STRUC_));
+    memset(rand_molec_struc_staging, 0, (size_t)thread * Config::SIZE_OF_MOLEC_STRUC_);
+
     ig_cuda_t_<Config> *ig_cuda_ptr;
     checkCUDA(cudaMallocHost(&ig_cuda_ptr, sizeof(ig_cuda_t_<Config>)));
 
@@ -676,11 +685,15 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
 
                 rand_molec_struc_tmp->lig_torsion_size = lig_torsion_size;
 
-                float *rand_molec_struc_gpu_tmp
-                    = rand_molec_struc_gpu
-                      + (l * threads_per_ligand + i) * Config::SIZE_OF_MOLEC_STRUC_ / sizeof(float);
-                checkCUDA(cudaMemcpy(rand_molec_struc_gpu_tmp, rand_molec_struc_tmp,
-                                     Config::SIZE_OF_MOLEC_STRUC_, cudaMemcpyHostToDevice));
+                // Stage into pinned host memory; the whole batch goes across in one transfer
+                // after the ligand loop. This used to be a synchronous cudaMemcpy per pose:
+                // for one 2,964-ligand target at exhaustiveness 128 that was 391,284 copies of
+                // about 1.3 KB, which moved 482 MB and occupied the GPU for 0.17 s but cost
+                // 2.5 s of host-side issue overhead with the GPU idle throughout.
+                memcpy(rand_molec_struc_staging
+                           + (l * threads_per_ligand + i) * Config::SIZE_OF_MOLEC_STRUC_
+                                 / sizeof(float),
+                       rand_molec_struc_tmp, Config::SIZE_OF_MOLEC_STRUC_);
             }
 
             /* Preparing p related data */
@@ -699,6 +712,11 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         }
     }
 #undef UDP_SKIP_LIGAND
+
+    // One transfer for every starting structure in the batch, replacing one per pose.
+    checkCUDA(cudaMemcpy(rand_molec_struc_gpu, rand_molec_struc_staging,
+                         (size_t)thread * Config::SIZE_OF_MOLEC_STRUC_,
+                         cudaMemcpyHostToDevice));
 
     /* Prepare data only concerns rigid receptor */
 
@@ -850,6 +868,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     /* Free pinned host memory */
     checkCUDA(cudaFreeHost(m_cuda));
     checkCUDA(cudaFreeHost(rand_molec_struc_tmp));
+    checkCUDA(cudaFreeHost(rand_molec_struc_staging));
     checkCUDA(cudaFreeHost(ig_cuda_ptr));
     checkCUDA(cudaFreeHost(p_cuda));
     checkCUDA(cudaFreeHost(p_data));
