@@ -219,6 +219,21 @@ struct grid_cuda_t_{
     int m_k;
     float m_data[Config::MAX_NUM_OF_GRID_POINT_];
 } ;
+// Receptor polar atoms for the directional hydrogen-bond term. The receptor is rigid, so this
+// is built once per run and shared by every pose. Acceptors are stored as coordinates; donor
+// hydrogens are stored with the heavy atom they hang off, because the D-H vector is what makes
+// the term directional -- the geometry the grid representation cannot express, since a grid
+// point's affinity depends only on atom type and position.
+template <typename Config>
+struct hb_cuda_t_ {
+    static const int MAX_HB_REC_ = 4096;
+    int n_acc;
+    int n_don;
+    float acc[MAX_HB_REC_][3];     // acceptor position
+    float don_h[MAX_HB_REC_][3];   // polar hydrogen position
+    float don_d[MAX_HB_REC_][3];   // the heavy atom it is bonded to
+};
+
 template <typename Config>
 struct ig_cuda_t_ {
     int atu;

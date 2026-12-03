@@ -90,6 +90,82 @@ __device__ __forceinline__ void write_back(output_type_cuda_t *results,
 // the profiling results
 #define MAX_THREADS_PER_BLOCK 128
 #define MIN_BLOCKS_PER_MP 16
+// Directional hydrogen-bond energy between one pose and the rigid receptor.
+//
+// Vina's own H-bond term is non-directional: a ramp in donor-acceptor surface distance that
+// pays a pose for a close pair even when the hydrogen points away. This adds the angle. For
+// every polar hydrogen H on a donor heavy atom D and every acceptor A in range,
+//
+//     contribution = f(d(H,A)) * g(angle D-H...A)
+//     f = 1 below D_GOOD, falling linearly to 0 at D_BAD
+//     g = 0 below 100 degrees, rising to 1 at 180
+//
+// counted for the ligand's donors against receptor acceptors and for receptor donors against
+// the ligand's acceptors. The result is negative (favourable) and scaled by the caller.
+//
+// This cannot live in the precomputed grids: cache::populate_no_bias fills one grid per atom
+// type by probing each point, so a grid value is a function of atom type and position with no
+// orientation argument. Hence an off-grid evaluation against the receptor's polar atoms.
+#define UDP_HB_D_GOOD 2.0f
+#define UDP_HB_D_BAD 2.6f
+#define UDP_HB_COS_MIN (-0.17364818f)   // cos(100 degrees)
+
+template <typename Config>
+__device__ __forceinline__ float udp_hb_pair(const float *h, const float *d, const float *a) {
+    const float ax = a[0] - h[0], ay = a[1] - h[1], az = a[2] - h[2];
+    const float r2 = ax * ax + ay * ay + az * az;
+    if (r2 >= UDP_HB_D_BAD * UDP_HB_D_BAD) return 0.0f;
+    const float r = sqrtf(r2);
+    const float f = (r <= UDP_HB_D_GOOD) ? 1.0f
+                                         : (UDP_HB_D_BAD - r) / (UDP_HB_D_BAD - UDP_HB_D_GOOD);
+    const float dx = d[0] - h[0], dy = d[1] - h[1], dz = d[2] - h[2];
+    const float n1 = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (n1 < 1e-6f || r < 1e-6f) return 0.0f;
+    const float c = (dx * ax + dy * ay + dz * az) / (n1 * r);   // cos of D-H-A
+    if (c > UDP_HB_COS_MIN) return 0.0f;
+    const float g = (UDP_HB_COS_MIN - c) / (UDP_HB_COS_MIN + 1.0f);
+    return f * g;
+}
+
+template <unsigned TileSize, typename Config>
+__device__ float hbond_dir_energy_warp(cg::thread_block_tile<TileSize> &tile,
+                                       const m_cuda_t_<Config> *m, const hb_cuda_t_<Config> *hb) {
+    float acc = 0.0f;
+    const int natoms = m->m_num_movable_atoms;
+
+    // Ligand polar hydrogens against receptor acceptors. The donor heavy atom is the nearest
+    // one within a bond length; the ligand is small enough that the scan is cheap.
+    for (int i = tile.thread_rank(); i < natoms; i += tile.num_threads()) {
+        if (m->atoms[i].types[1] != 12 /* AD_TYPE_HD */) continue;
+        const float *h = m->m_coords.coords[i];
+        int donor = -1;
+        float best = 1.3f * 1.3f;
+        for (int j = 0; j < natoms; ++j) {
+            const int adj = m->atoms[j].types[1];
+            if (adj != 2 && adj != 3 && adj != 5 && adj != 9 && adj != 10 && adj != 11) continue;
+            const float *q = m->m_coords.coords[j];
+            const float dx = q[0] - h[0], dy = q[1] - h[1], dz = q[2] - h[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best) { best = d2; donor = j; }
+        }
+        if (donor < 0) continue;
+        for (int k = 0; k < hb->n_acc; ++k)
+            acc += udp_hb_pair<Config>(h, m->m_coords.coords[donor], hb->acc[k]);
+    }
+
+    // Receptor polar hydrogens against ligand acceptors.
+    for (int i = tile.thread_rank(); i < natoms; i += tile.num_threads()) {
+        const int ad = m->atoms[i].types[1];
+        if (ad != 9 && ad != 10 && ad != 11) continue;   // NA, OA, SA
+        const float *a = m->m_coords.coords[i];
+        for (int k = 0; k < hb->n_don; ++k)
+            acc += udp_hb_pair<Config>(hb->don_h[k], hb->don_d[k], a);
+    }
+
+    acc = cg::reduce(tile, acc, cg::plus<float>());
+    return -acc;   // favourable interactions lower the energy
+}
+
 template <typename Config = DefaultConfig, unsigned TileSize = 32>
 __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kernel(
     m_cuda_t_<Config> *m_cuda_global, ig_cuda_t_<Config> *ig_cuda_gpu, p_cuda_t_<Config> *p_cuda_gpu,
@@ -98,7 +174,7 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
     float *hunt_cap_gpu, float *authentic_v_gpu, output_type_cuda_t_<Config> *results,
     output_type_cuda_t_<Config> *output_aux, change_cuda_t_<Config> *change_aux, pot_cuda_t_<Config> *pot_aux,
     matrix_d_<Config> *h_cuda_gpu, m_cuda_t_<Config> *m_cuda_gpu, int search_depth, int num_of_ligands,
-    int threads_per_ligand) {
+    int threads_per_ligand, const hb_cuda_t_<Config> *hb_gpu, float hb_weight) {
     int bid = blockIdx.x, tid = threadIdx.x;
     int pose_id = (bid * blockDim.x + tid) / TileSize;
     if (m_cuda_global[pose_id / threads_per_ligand].m_num_movable_atoms == -1) {
@@ -158,11 +234,32 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                       &h_cuda_gpu[pose_id], &m_cuda_gpu[pose_id], p_cuda_gpu, ig_cuda_gpu, pot_aux,
                       hunt_cap_gpu, epsilon_fl, bfgs_max_steps);
 
+            // The directional H-bond term steers the search without entering the BFGS
+            // gradient: the local optimiser still follows Vina's function, but which moves
+            // are accepted, and which pose is finally kept, now account for H-bond geometry.
+            // Rescoring finished poses can only reorder what the old objective produced;
+            // this at least lets the walk prefer better-aligned hydrogen bonds.
+            float cand_hb = 0.0f, tmp_hb = 0.0f;
+            if (hb_weight != 0.0f) {
+                set<Config>(&candidate, &m_cuda_gpu[pose_id].ligand.rigid,
+                            &m_cuda_gpu[pose_id].m_coords, m_cuda_gpu[pose_id].atoms,
+                            m_cuda_gpu[pose_id].m_num_movable_atoms, epsilon_fl);
+                tile.sync();
+                cand_hb = hb_weight
+                          * hbond_dir_energy_warp<TileSize, Config>(tile, &m_cuda_gpu[pose_id], hb_gpu);
+                set<Config>(&tmp, &m_cuda_gpu[pose_id].ligand.rigid,
+                            &m_cuda_gpu[pose_id].m_coords, m_cuda_gpu[pose_id].atoms,
+                            m_cuda_gpu[pose_id].m_num_movable_atoms, epsilon_fl);
+                tile.sync();
+                tmp_hb = hb_weight
+                         * hbond_dir_energy_warp<TileSize, Config>(tile, &m_cuda_gpu[pose_id], hb_gpu);
+            }
+
             bool accepted;
             if (tile.thread_rank() == 0) {
                 // n ~ U[0,1]
                 float n = curand_uniform(&states[pose_id]);
-                accepted = metropolis_accept(tmp.e, candidate.e, 1.2, n);
+                accepted = metropolis_accept(tmp.e + tmp_hb, candidate.e + cand_hb, 1.2, n);
             }
             accepted = tile.shfl(accepted, 0);
 
@@ -176,13 +273,13 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                 }
                 tile.sync();
 
-                if (tmp.e < best_e) {
+                if (tmp.e + cand_hb < best_e) {
                     bfgs_warp<TileSize,Config>(tile, &tmp, &x_new, &x_orig, &g, &tmp1, &tmp2, &tmp3, &tmp4, &tmp5,
                               &h_cuda_gpu[pose_id], &m_cuda_gpu[pose_id], p_cuda_gpu, ig_cuda_gpu,
                               pot_aux, authentic_v_gpu, epsilon_fl, bfgs_max_steps);
 
                     // set
-                    if (tmp.e < best_e) {
+                    if (tmp.e + cand_hb < best_e) {
                         if (tile.thread_rank() == 0)
                             set<Config>(&tmp, &m_cuda_gpu[pose_id].ligand.rigid,
                                 &m_cuda_gpu[pose_id].m_coords, m_cuda_gpu[pose_id].atoms,
@@ -197,7 +294,7 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                         }
                         tile.sync();
 
-                        best_e = tmp.e;
+                        best_e = tmp.e + cand_hb;
                     }
                 }
             }
@@ -796,6 +893,54 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     DEBUG_PRINTF("launch kernel, global_steps=%d, thread=%d, num_of_ligands=%d\n", global_steps,
                  thread, num_of_ligands);
 
+    // Receptor polar atoms for the directional H-bond term, built once from the rigid
+    // receptor. parse_pdbqt_rigid keeps every ATOM record, so the polar hydrogens are present
+    // as AD_TYPE_HD; a donor hydrogen is paired with the nearest heavy N/O/S, which is what
+    // gives the term its direction.
+    float hb_weight = 0.0f;
+    if (const char *env = std::getenv("UDP_HB_WEIGHT")) hb_weight = (float)atof(env);
+
+    hb_cuda_t_<Config> *hb_host;
+    checkCUDA(cudaMallocHost(&hb_host, sizeof(hb_cuda_t_<Config>)));
+    hb_host->n_acc = 0;
+    hb_host->n_don = 0;
+    if (hb_weight != 0.0f && !m_gpu.empty()) {
+        const atomv &ra = m_gpu[0].grid_atoms;
+        for (sz i = 0; i < ra.size(); ++i) {
+            const sz ad = ra[i].ad;
+            if (ad == AD_TYPE_NA || ad == AD_TYPE_OA || ad == AD_TYPE_SA) {
+                if (hb_host->n_acc < hb_cuda_t_<Config>::MAX_HB_REC_) {
+                    for (int k = 0; k < 3; ++k)
+                        hb_host->acc[hb_host->n_acc][k] = (float)ra[i].coords[k];
+                    ++hb_host->n_acc;
+                }
+            } else if (ad == AD_TYPE_HD) {
+                int donor = -1;
+                double best = 1.3 * 1.3;
+                for (sz j = 0; j < ra.size(); ++j) {
+                    const sz adj = ra[j].ad;
+                    if (adj != AD_TYPE_N && adj != AD_TYPE_O && adj != AD_TYPE_S
+                        && adj != AD_TYPE_NA && adj != AD_TYPE_OA && adj != AD_TYPE_SA)
+                        continue;
+                    const double d2 = vec_distance_sqr(ra[i].coords, ra[j].coords);
+                    if (d2 < best) { best = d2; donor = (int)j; }
+                }
+                if (donor >= 0 && hb_host->n_don < hb_cuda_t_<Config>::MAX_HB_REC_) {
+                    for (int k = 0; k < 3; ++k) {
+                        hb_host->don_h[hb_host->n_don][k] = (float)ra[i].coords[k];
+                        hb_host->don_d[hb_host->n_don][k] = (float)ra[donor].coords[k];
+                    }
+                    ++hb_host->n_don;
+                }
+            }
+        }
+        if (verbosity > 0)
+            printf("Directional H-bond term on (weight %.3f): %d receptor acceptors, "
+                   "%d donor hydrogens\n", hb_weight, hb_host->n_acc, hb_host->n_don);
+    }
+    CudaMemory<hb_cuda_t_<Config>> hb_gpu(1);
+    checkCUDA(cudaMemcpy(hb_gpu, hb_host, sizeof(hb_cuda_t_<Config>), cudaMemcpyHostToDevice));
+
     CudaMemory<output_type_cuda_t_<Config>> results_aux(5 * thread);
     CudaMemory<change_cuda_t_<Config>> change_aux(6 * thread);
     CudaMemory<pot_cuda_t_<Config>> pot_aux(thread);
@@ -843,7 +988,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
         m_cuda_gpu, ig_cuda_gpu, p_cuda_gpu, rand_molec_struc_gpu, quasi_newton_par_max_steps,   \
         mutation_amplitude_float, states, seed, epsilon_fl_float, hunt_cap_gpu, authentic_v_gpu, \
         results_gpu, results_aux, change_aux, pot_aux, h_cuda_global, m_cuda_global,             \
-        global_steps, num_of_ligands, threads_per_ligand)
+        global_steps, num_of_ligands, threads_per_ligand, hb_gpu, hb_weight)
 
     unsigned tile_width = 32;
     if (const char *env = std::getenv("UDP_TILE")) {
@@ -973,6 +1118,7 @@ __host__ void monte_carlo_template::run_search<Config>(std::vector<model> &m_gpu
     checkCUDA(cudaFreeHost(m_cuda));
     checkCUDA(cudaFreeHost(rand_molec_struc_tmp));
     checkCUDA(cudaFreeHost(rand_molec_struc_staging));
+    checkCUDA(cudaFreeHost(hb_host));
     checkCUDA(cudaFreeHost(ig_cuda_ptr));
     checkCUDA(cudaFreeHost(p_cuda));
     checkCUDA(cudaFreeHost(p_data));
