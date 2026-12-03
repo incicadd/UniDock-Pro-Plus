@@ -234,11 +234,18 @@ __global__ __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_BLOCKS_PER_MP) void kern
                       &h_cuda_gpu[pose_id], &m_cuda_gpu[pose_id], p_cuda_gpu, ig_cuda_gpu, pot_aux,
                       hunt_cap_gpu, epsilon_fl, bfgs_max_steps);
 
-            // The directional H-bond term steers the search without entering the BFGS
-            // gradient: the local optimiser still follows Vina's function, but which moves
-            // are accepted, and which pose is finally kept, now account for H-bond geometry.
-            // Rescoring finished poses can only reorder what the old objective produced;
-            // this at least lets the walk prefer better-aligned hydrogen bonds.
+            // The directional H-bond term enters the acceptance and the best-pose choice but
+            // not the BFGS gradient. Over 101 targets that turns out to change nothing:
+            // BEDROC 0.218 at weight 0.25 against 0.220 unsteered, better on 50 targets and
+            // worse on 51. Rescoring the finished poses with the same term is worth +0.015,
+            // and rescoring the steered poses is worth no more than rescoring the unsteered
+            // ones (0.233 against 0.235).
+            //
+            // The reason looks structural rather than a matter of weight. Whatever the
+            // Metropolis step accepts, BFGS re-minimises to the same local optima, so the set
+            // of poses generated is essentially unchanged and acceptance only reshuffles the
+            // path between minima the gradient already fixes. Changing which poses are found
+            // needs the term in the gradient; until then this switch is for experiments.
             float cand_hb = 0.0f, tmp_hb = 0.0f;
             if (hb_weight != 0.0f) {
                 set<Config>(&candidate, &m_cuda_gpu[pose_id].ligand.rigid,
