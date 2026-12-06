@@ -863,6 +863,38 @@ std::vector<std::vector<double> > Vina::get_poses_energies(int how_many, double 
     return energies;
 }
 
+
+double Vina::electrostatic_energy(const model& m) const {
+    // Coulomb energy between the movable ligand atoms and the rigid receptor, using the
+    // partial charges the pdbqt files carry and AutoDock's sigmoidal distance-dependent
+    // dielectric (Mehler and Solmajer). Charges of zero -- which is what OpenBabel writes
+    // unless partial charges are requested -- make this identically zero, so a caller that
+    // sees no effect should check that its inputs are actually charged.
+    const double coulomb = 332.0;
+    const double cutoff = 12.0;
+    const double A = -8.5525, lambda = 0.003627, k = 7.7839;
+    const double B = 78.4 - A;
+    double total = 0.0;
+    sz n = m.num_movable_atoms();
+    for (sz i = 0; i < n && i < m.coords.size(); ++i) {
+        const atom& la = m.atoms[i];
+        if (la.is_hydrogen()) continue;
+        if (std::fabs(la.charge) < 1e-9) continue;
+        const vec& lc = m.coords[i];
+        VINA_FOR_IN(j, m.grid_atoms) {
+            const atom& ra = m.grid_atoms[j];
+            if (ra.is_hydrogen()) continue;
+            if (std::fabs(ra.charge) < 1e-9) continue;
+            double r = std::sqrt(vec_distance_sqr(lc, ra.coords));
+            if (r >= cutoff) continue;
+            if (r < 1.0) r = 1.0;
+            double eps = A + B / (1.0 + k * std::exp(-lambda * B * r));
+            total += coulomb * la.charge * ra.charge / (eps * r);
+        }
+    }
+    return total;
+}
+
 std::string Vina::vina_remarks(const model& m, output_type& pose, fl lb, fl ub) {
     std::ostringstream remark;
 
@@ -883,6 +915,13 @@ std::string Vina::vina_remarks(const model& m, output_type& pose, fl lb, fl ub) 
     if (heavy_atoms > 0)
         remark << "REMARK INTER PER HEAVY ATOM: " << std::setw(9) << std::setprecision(3)
                << pose.inter / heavy_atoms << '\n';
+
+    if (m_elec_weight != 0.0) {
+        double e = electrostatic_energy(m);
+        remark << "REMARK ELEC:          " << std::setw(9) << std::setprecision(3) << e << '\n';
+        remark << "REMARK TOTAL + ELEC:  " << std::setw(9) << std::setprecision(3)
+               << (pose.total + m_elec_weight * e) << '\n';
+    }
 
     // REFLIG_CONTRIB: reference ligand contribution (hybrid mode only)
     if (hybrid_mode && std::fabs(pose.reflig_contrib) > 1e-9) {

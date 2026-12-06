@@ -697,6 +697,8 @@ bug reporting, license agreements, and more information.      \n";
         double weight_hydrophobic = -0.035069;
         double weight_hydrogen = -0.587439;
         double weight_rot = 0.05846;
+        // post-docking electrostatic rescoring, off unless asked for
+        double elec_weight = 0.0;
 
         // vinardo weights
         double weight_vinardo_gauss1 = -0.045;
@@ -807,7 +809,12 @@ bug reporting, license agreements, and more information.      \n";
                 "hydrophobic weight")(
                 "weight_hydrogen", value<double>(&weight_hydrogen)->default_value(weight_hydrogen),
                 "Hydrogen bond weight")(
-                "weight_rot", value<double>(&weight_rot)->default_value(weight_rot), "N_rot weight")
+                "weight_rot", value<double>(&weight_rot)->default_value(weight_rot), "N_rot weight")(
+                "elec_weight", value<double>(&elec_weight)->default_value(0.0),
+                "weight for post-docking electrostatic rescoring (0 = off). Writes REMARK ELEC "
+                "and REMARK TOTAL + ELEC into each pose, from the partial charges carried by the "
+                "input pdbqt files. Those charges must actually be present: OpenBabel writes "
+                "zeros unless partial charges are requested, and the term is then silently zero.")
 
                 ("weight_vinardo_gauss1",
                  value<double>(&weight_vinardo_gauss1)->default_value(weight_vinardo_gauss1),
@@ -1215,6 +1222,7 @@ bug reporting, license agreements, and more information.      \n";
         // because they are initialized during the Vina object creation with the default weights
         // but we still do it in case the user decided to change them
         if (sf_name.compare("vina") == 0) {
+            v.set_elec_weight(elec_weight);
             v.set_vina_weights(weight_gauss1, weight_gauss2, weight_repulsion, weight_hydrophobic,
                                weight_hydrogen, weight_glue, weight_rot);
         } else if (sf_name.compare("vinardo") == 0) {
