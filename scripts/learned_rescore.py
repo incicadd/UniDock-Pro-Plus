@@ -46,6 +46,28 @@ MODES = os.environ.get("LEARN_INPUT", f"{VHQ}/rescore_large_partial.tsv")
 W_EL, W_DS = 0.1406, 0.1322
 
 
+def load_contacts():
+    """{(target, mode): vector} of atom-pair contact counts, if they have been computed."""
+    import gzip
+    p = os.environ.get("CONTACT_FILE", f"{VHQ}/contact_features.tsv.gz")
+    if not os.path.exists(p):
+        return {}, []
+    out = {}
+    with gzip.open(p, "rt") as f:
+        hdr = f.readline().rstrip("\n").split("\t")
+        names = hdr[2:]
+        for line in f:
+            p2 = line.rstrip("\n").split("\t")
+            if len(p2) != len(hdr):
+                continue
+            try:
+                out[(p2[0], int(p2[1]))] = np.asarray([float(x) for x in p2[2:]],
+                                                      dtype=np.float32)
+            except ValueError:
+                continue
+    return out, names
+
+
 def load():
     per = {}
     for r in csv.DictReader(open(MODES), delimiter="\t"):
@@ -53,11 +75,15 @@ def load():
             d = dict(rm=float(r["rmsd"]), inter=float(r["inter"]), intra=float(r["intra"]),
                      ee=float(r["e_elec"]), ed=float(r["e_desolv"]),
                      res=float(r["resolution"]), eff=float(r["nrot_eff"]),
-                     q=int(r["net_charge"]), vina=float(r["vina"]))
+                     q=int(r["net_charge"]), vina=float(r["vina"]),
+                     mode=int(r["mode"]), tgt=r["target"])
         except (ValueError, TypeError, KeyError):
             continue
         per.setdefault(r["target"], []).append(d)
     return {k: v for k, v in per.items() if len(v) >= 2}
+
+
+CONTACTS, CONTACT_NAMES = {}, []
 
 
 def features(modes):
@@ -71,6 +97,11 @@ def features(modes):
     X = []
     arr = {k: np.asarray([m[k] for m in modes], dtype=float)
            for k in ("inter", "intra", "ee", "ed")}
+    if CONTACTS:
+        cs = [CONTACTS.get((m["tgt"], m["mode"])) for m in modes]
+        cs = [c if c is not None else np.zeros(len(CONTACT_NAMES), dtype=np.float32)
+              for c in cs]
+        cmean = np.mean(cs, axis=0)
     mean = {k: v.mean() for k, v in arr.items()}
     sd = {k: (v.std() or 1.0) for k, v in arr.items()}
     n = len(modes)
@@ -81,12 +112,34 @@ def features(modes):
             row.append((m[k] - mean[k]) / sd[k])
         row += [m["eff"], m["res"], abs(m["q"]), float(n),
                 m["inter"] / max(abs(m["intra"]) + 1.0, 1.0)]
+        # contact histogram, raw and relative to this target's mean. The relative form is what
+        # the ranking needs: the absolute number of contacts is a property of the ligand, the
+        # same for every one of its poses, while the difference between poses is the signal.
+        if CONTACTS:
+            c = CONTACTS.get((m["tgt"], m["mode"]))
+            if c is None:
+                c = np.zeros(len(CONTACT_NAMES), dtype=np.float32)
+            row.extend(c.tolist())
+            row.extend((c - cmean).tolist())
         X.append(row)
     return np.asarray(X, dtype=float)
 
 
 def main():
+    global CONTACTS, CONTACT_NAMES
+    # Restricting evaluation to a fixed list of targets, while training on everything, makes
+    # two runs comparable when the underlying pose sets differ. Retaining more modes changes
+    # which targets have a near-native pose at all, so a bare count conflates a change in the
+    # ranker with a change in what was there to be ranked.
+    subset = None
+    sp = os.environ.get("EVAL_SUBSET")
+    if sp and os.path.exists(sp):
+        subset = {l.strip() for l in open(sp) if l.strip()}
     per = load()
+    CONTACTS, CONTACT_NAMES = load_contacts()
+    print(f"contact features: {len(CONTACT_NAMES)} per pose, "
+          f"{len(CONTACTS)} poses covered" if CONTACTS else
+          "contact features: none found, using score components only", flush=True)
     targets = sorted(per)
     print(f"{len(targets)} targets, {sum(len(v) for v in per.values())} poses", flush=True)
     rng = random.Random(20261206)
@@ -101,34 +154,49 @@ def main():
     def train_fold(train_targets):
         """A small network scoring one pose at a time, trained to rank within a target.
 
-        The loss is a softmax over each target's own modes against the lowest-RMSD one, which
-        states the task directly: of the poses this search produced, pick the right one. Fitting
-        RMSD as a regression would spend most of its capacity on distinguishing a 6 A pose from
-        an 8 A pose, a distinction nobody needs.
+        Every pose within 2 A of the deposited ligand counts as correct, not only the single
+        closest. Treating one pose as the answer penalises the model for choosing an equally
+        good alternative, and the more modes are retained the more often several qualify: at
+        50 modes that mis-specification cost more than the extra candidates gained.
+
+        The number of passes scales with the number of poses, so that retaining more modes
+        does not quietly reduce the optimisation each target receives. Training on 50-mode
+        data at the 20-mode budget scored 710 against 844 on identical targets, which is how
+        the omission showed itself.
         """
         groups = []
         for t in train_targets:
             modes = per[t]
             X = torch.tensor(features(modes), dtype=torch.float32)
             rms = torch.tensor([m["rm"] for m in modes], dtype=torch.float32)
-            groups.append((X, rms))
+            if bool((rms <= 2.0).any()) and X.shape[0] >= 2:
+                groups.append((X, rms))
+        if not groups:
+            return None
         dim = groups[0][0].shape[1]
-        mu = torch.cat([g[0] for g in groups]).mean(0)
-        sd = torch.cat([g[0] for g in groups]).std(0).clamp_min(1e-6)
+        allX = torch.cat([g[0] for g in groups])
+        mu, sd = allX.mean(0), allX.std(0).clamp_min(1e-6)
         net = nn.Sequential(nn.Linear(dim, 48), nn.ReLU(), nn.Linear(48, 24), nn.ReLU(),
                             nn.Linear(24, 1))
         opt = torch.optim.Adam(net.parameters(), lr=3e-3, weight_decay=1e-4)
+        # Scaling passes with the pose count was meant to keep the optimisation per target
+        # constant as more modes are retained. It is overridable because the two changes were
+        # first made together and could not be told apart: at 20 modes, where the scaling is
+        # inactive, the loss change alone gained 37 targets, while at 50 modes the pair lost 53.
+        mean_modes = allX.shape[0] / max(len(groups), 1)
+        scale = float(os.environ.get("EPOCH_SCALE", "1"))
+        epochs = max(12, int(round(12 * (mean_modes / 20.0) ** scale)))
         order = list(range(len(groups)))
-        for epoch in range(12):
+        for epoch in range(epochs):
             random.Random(epoch).shuffle(order)
             for i in order:
                 X, rms = groups[i]
-                if X.shape[0] < 2:
-                    continue
-                s = net((X - mu) / sd).squeeze(-1)
-                # the best pose should receive the lowest score, so rank on its negation
-                tgt = int(torch.argmin(rms))
-                loss = nn.functional.cross_entropy((-s).unsqueeze(0), torch.tensor([tgt]))
+                s_out = net((X - mu) / sd).squeeze(-1)
+                # cross-entropy against the set of acceptable poses: the probability mass the
+                # model puts on any pose within 2 A should be high, whichever one it picks
+                logp = torch.log_softmax(-s_out, dim=0)
+                good = (rms <= 2.0)
+                loss = -torch.logsumexp(logp[good], dim=0)
                 opt.zero_grad(); loss.backward(); opt.step()
         return net, mu, sd
 
@@ -145,8 +213,14 @@ def main():
         test = set(cut[f])
         train = [t for t in targets if t not in test]
         bundle = train_fold(train)
+        if bundle is None:
+            continue
         b = l = e = r = 0
+        scored = 0
         for t in test:
+            if subset is not None and t not in subset:
+                continue
+            scored += 1
             modes = per[t]
             pred = predict(bundle, modes)
             rms = [m["rm"] for m in modes]
@@ -160,12 +234,13 @@ def main():
             l += rms[lr] <= 2.0
             r += min(rms) <= 2.0
         base_ok += b; learned_ok += l; elec_ok += e; reach_ok += r
-        per_fold.append((len(test), b, e, l, r))
-        print(f"  fold {f+1}: {len(test)} targets   baseline {b}   +elec {e}   learned {l}"
+        per_fold.append((scored, b, e, l, r))
+        print(f"  fold {f+1}: {scored} targets   baseline {b}   +elec {e}   learned {l}"
               f"   reachable {r}", flush=True)
 
-    n = len(targets)
-    print(f"\nwithin 2 A of the deposited pose, over all {n} targets:")
+    n = sum(p[0] for p in per_fold)
+    print(f"\nwithin 2 A of the deposited pose, over {n} targets"
+          f"{' (restricted set)' if subset is not None else ''}:")
     print(f"   program's own choice      {base_ok:5}  ({100*base_ok/n:.1f}%)")
     print(f"   + electrostatics (w=0.5)  {elec_ok:5}  ({100*elec_ok/n:.1f}%)")
     print(f"   learned ranker            {learned_ok:5}  ({100*learned_ok/n:.1f}%)")
