@@ -308,3 +308,9 @@ From the repository’s `example/` directory:
 ## Acknowledgements
 
 UniDock‑Pro builds on the ideas and engineering of **AutoDock Vina** and the GPU‑accelerated **Uni‑Dock** project. We thank their authors and contributors for foundational work that enabled this fork.
+
+## License
+
+Apache License 2.0; see `LICENSE`. UniDock-Pro+ is a modified version of UniDock-Pro, which
+derives from Uni-Dock and AutoDock Vina, both Apache-2.0. `NOTICE` records the upstream
+copyright holders and lists the modifications, as section 4(b) of the license requires.
