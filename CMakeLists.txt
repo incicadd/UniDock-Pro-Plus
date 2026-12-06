@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(
-  UniDock-Pro
+  UniDock-Pro+
   VERSION 0.0.1
-  DESCRIPTION "All-in-one Ultra-large screening toolkit"
+  DESCRIPTION "All-in-one Ultra-large screening toolkit (modified from UniDock-Pro)"
   HOMEPAGE_URL "https://github.com/NiBoyang/UniDock-Pro"
   LANGUAGES CXX CUDA)
-set(VINA_BIN_NAME udp)
+set(VINA_BIN_NAME udpp)
 
 # Make sure the default is a release build
 if(NOT CMAKE_BUILD_TYPE)

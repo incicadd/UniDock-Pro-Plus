@@ -591,7 +591,7 @@ int main(int argc, char* argv[]) {
     install_fatal_signal_handlers();
     using namespace boost::program_options;
     const std::string git_version = VERSION;
-    const std::string version_string = "UniDock-Pro " + git_version;
+    const std::string version_string = "UniDock-Pro+ " + git_version;
 
     const char* udp_logo = R"UDP(
  _   _     ____     _____ 
@@ -600,7 +600,7 @@ int main(int argc, char* argv[]) {
 |  _  |   | |_| |  |  ___/
 |_| |_|   |____/   |_|    
 
-    U        D        P
+    U        D        P        +
 )UDP";
     const std::string error_message
         = "\n\n\
@@ -625,7 +625,8 @@ Thank you!\n";
 
     const std::string cite_message
         = "\n\
-If you used UniDock-Pro in your work, please cite:               \n \
+UniDock-Pro+ is a modified version of UniDock-Pro. If you used it in your \n\
+work, please cite the original program and the methods it builds on:      \n \
 \n\
 Yu, Y., Cai, C., Wang, J., Bo, Z., Zhu, Z., & Zheng, H. (2023). \n\
 UniDock-Pro: GPU-Accelerated Docking Enables Ultralarge Virtual Screening. \n\

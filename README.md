@@ -1,4 +1,24 @@
-# UniDock‑Pro
+# UniDock-Pro+
+
+A modified version of [UniDock-Pro](https://github.com/NiBoyang/UniDock-Pro), which is itself built on AutoDock Vina. The binary is still `udp`.
+
+Changes from the original:
+
+- `--elec_weight`: optional post-docking electrostatic rescoring. Reads the partial charges
+  in the input pdbqt files; `scripts/add_charges_pdbqt.py` fills them. Worth +19 targets of
+  1977 on pose selection (p = 0.027) and nothing on library enrichment.
+- `scripts/learned_rescore.py`: a learned pose ranker, +116 of 1977 over the program's own
+  choice, closing 23% of the gap to what the search actually reaches.
+- A directional hydrogen-bond term behind `UDP_HB_WEIGHT`, off by default.
+- Correctness and performance fixes to the CUDA kernel: uninitialised scratch buffers, a
+  missing tile synchronisation in the BFGS warp routine, overlapped pair-table copy-back,
+  and a selectable tile width.
+
+The evidence behind the scoring changes is in a companion benchmark of very-high-quality
+PDB complexes; the short version is that the search reaches a near-native pose far more
+often than the scoring function selects one.
+
+
 
 **UniDock‑Pro** is an all‑in‑one **GPU‑accelerated** virtual screening platform. It provides **classical docking**, **ligand similarity searching**, and **hybrid docking** in a single binary.
 
