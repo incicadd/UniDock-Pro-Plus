@@ -118,6 +118,7 @@ target_link_libraries(
 
 add_library(
   lib OBJECT
+  src/lib/affinity.cpp
   src/lib/cache.cpp
   src/lib/non_cache.cpp
   src/lib/conf_independent.cpp

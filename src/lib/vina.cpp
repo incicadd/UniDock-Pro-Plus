@@ -895,6 +895,43 @@ double Vina::electrostatic_energy(const model& m) const {
     return total;
 }
 
+bool Vina::load_affinity_model(const std::string& path, std::string& error) {
+    return m_affinity.load(path, error);
+}
+
+// The prediction for a pose, with the pose's own total as the first feature.
+double Vina::affinity_for_pose(const model& m, double total) const {
+    if (!m_affinity.loaded()) return 0;
+    std::vector<vec> lig_xyz;
+    std::vector<sz> lig_el;
+    sz n = m.num_movable_atoms();
+    for (sz i = 0; i < n && i < m.coords.size(); ++i) {
+        const atom& la = m.atoms[i];
+        if (la.is_hydrogen()) continue;
+        lig_xyz.push_back(m.coords[i]);
+        lig_el.push_back(ad_type_to_el_type(la.ad));
+    }
+    std::vector<vec> rec_xyz;
+    std::vector<sz> rec_el;
+    VINA_FOR_IN(j, m.grid_atoms) {
+        const atom& ra = m.grid_atoms[j];
+        if (ra.is_hydrogen()) continue;
+        rec_xyz.push_back(ra.coords);
+        rec_el.push_back(ad_type_to_el_type(ra.ad));
+    }
+    std::vector<fl> hist;
+    affinity_contact_histogram(lig_xyz, lig_el, rec_xyz, rec_el, hist);
+    fl n_contacts = 0;
+    for (sz i = 0; i < hist.size(); ++i) n_contacts += hist[i];
+    std::vector<fl> feat;
+    feat.reserve(2 + hist.size());
+    feat.push_back(static_cast<fl>(total));
+    feat.push_back(n_contacts);
+    feat.insert(feat.end(), hist.begin(), hist.end());
+    if (feat.size() != m_affinity.num_features()) return 0;
+    return m_affinity.predict(feat);
+}
+
 std::string Vina::vina_remarks(const model& m, output_type& pose, fl lb, fl ub) {
     std::ostringstream remark;
 
@@ -921,6 +958,13 @@ std::string Vina::vina_remarks(const model& m, output_type& pose, fl lb, fl ub) 
         remark << "REMARK ELEC:          " << std::setw(9) << std::setprecision(3) << e << '\n';
         remark << "REMARK TOTAL + ELEC:  " << std::setw(9) << std::setprecision(3)
                << (pose.total + m_elec_weight * e) << '\n';
+    }
+
+    if (m_affinity.loaded()) {
+        double a = affinity_for_pose(m, pose.total);
+        remark << "REMARK AFFINITY:      " << std::setw(9) << std::setprecision(3) << a << '\n';
+        remark << "REMARK TOTAL - W*AFF: " << std::setw(9) << std::setprecision(3)
+               << (pose.total - m_affinity_weight * a) << '\n';
     }
 
     // REFLIG_CONTRIB: reference ligand contribution (hybrid mode only)

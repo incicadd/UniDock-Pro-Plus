@@ -322,6 +322,23 @@ the prediction comes from a network trained on 9665 crystallographic complexes l
 binding constants measured for that ligand against that protein. No decoy appears anywhere in
 its training data, so it cannot have learned the construction of any particular decoy set.
 
+Built in, so no second step and no Python:
+
+```
+udpp --receptor rec.pdbqt --gpu_batch ligands.tar.gz --center_x ... \
+     --affinity_model models/affinity_v1_native.txt --affinity_weight 1.0 \
+     --rank_by affinity --top_n 1000 --dir out
+```
+
+`--affinity_model` adds `REMARK AFFINITY` and `REMARK TOTAL - W*AFF` to every pose.
+`--rank_by affinity` makes `--top_n` and `--cutoff_score` use the combined score, so the kept
+set is the N best after rescoring rather than the N best before it. It needs a receptor, so it
+is unavailable in similarity search and prints a warning in hybrid mode, where the score it is
+subtracted from already carries a reference-ligand term.
+
+`scripts/affinity_rescore.py` does the same from outside the program, for poses already on
+disk, and needs numpy, torch, rdkit and scipy:
+
 ```
 python scripts/affinity_rescore.py --receptor receptor.pdbqt --poses out_dir
 ```

@@ -228,7 +228,12 @@ typedef std::pair<std::string, model> named_model;
 std::vector<std::string> gpu_out_name;
 
 // --rank_by: mode-1 score used by --cutoff_score and --top_n: "total" (REMARK VINA RESULT),
-// "inter" (REMARK INTER) or "inter_per_heavy_atom" (REMARK INTER PER HEAVY ATOM)
+// "inter" (REMARK INTER), "inter_per_heavy_atom" (REMARK INTER PER HEAVY ATOM) or "affinity"
+// (REMARK TOTAL - W*AFF, which needs --affinity_model).
+//
+// --top_n and --cutoff_score both read this, so ranking by affinity makes the kept set the N
+// best by the combined score. Ranking by total and rescoring afterwards would instead discard
+// the molecules the rescoring exists to promote.
 std::string rank_by = "total";
 
 double ranking_score(const Vina &v, int ligand_id) {
@@ -237,6 +242,11 @@ double ranking_score(const Vina &v, int ligand_id) {
     if (rank_by == "inter_per_heavy_atom") {
         sz heavy_atoms = v.m_model_gpu[ligand_id].num_movable_heavy_atoms();
         return heavy_atoms > 0 ? pose.inter / heavy_atoms : 0;
+    }
+    if (rank_by == "affinity") {
+        if (!v.has_affinity_model()) return pose.total;
+        const double a = v.affinity_for_pose(v.m_model_gpu[ligand_id], pose.total);
+        return pose.total - v.get_affinity_weight() * a;
     }
     return pose.total;
 }
@@ -688,6 +698,8 @@ bug reporting, license agreements, and more information.      \n";
         int max_gpu_memory = 0;
         int refine_step = 5;
         int top_n = 0;
+        std::string affinity_model_path;
+        double affinity_weight = 1.0;
         long long progress_line = 0;
         long long skip_ligands = 0;
 
@@ -877,6 +889,13 @@ bug reporting, license agreements, and more information.      \n";
             "batch mode: write output files only for ligands whose mode-1 score (REMARK VINA "
             "RESULT, or see --rank_by) is below this value, e.g. -9.0; can be combined with "
             "--top_n")(
+            "affinity_model", value<std::string>(&affinity_model_path),
+            "rescoring model trained on measured binding constants (see "
+            "models/affinity_v1_native.txt); adds REMARK AFFINITY and REMARK TOTAL - W*AFF, "
+            "and enables --rank_by affinity. Needs a receptor, so it is unavailable in "
+            "similarity search")(
+            "affinity_weight", value<double>(&affinity_weight)->default_value(1.0),
+            "weight on the predicted affinity, used by --rank_by affinity (default=1.0)")(
             "rank_by", value<std::string>(&rank_by)->default_value("total"),
             "score used by --cutoff_score and --top_n: total (REMARK VINA RESULT), inter "
             "(REMARK INTER) or inter_per_heavy_atom (REMARK INTER PER HEAVY ATOM)")(
@@ -1088,8 +1107,10 @@ bug reporting, license agreements, and more information.      \n";
         docking_progress.interval = progress_line;
         docking_progress.next_report = progress_line;
         use_cutoff_score = vm.count("cutoff_score") > 0;
-        if (rank_by != "total" && rank_by != "inter" && rank_by != "inter_per_heavy_atom") {
-            std::cerr << "ERROR: --rank_by must be total, inter or inter_per_heavy_atom.\n";
+        if (rank_by != "total" && rank_by != "inter" && rank_by != "inter_per_heavy_atom"
+            && rank_by != "affinity") {
+            std::cerr << "ERROR: --rank_by must be total, inter, inter_per_heavy_atom or "
+                         "affinity.\n";
             exit(EXIT_FAILURE);
         }
         if (use_cutoff_score && (vm.count("ligand") || score_only)) {
@@ -1224,12 +1245,38 @@ bug reporting, license agreements, and more information.      \n";
         // but we still do it in case the user decided to change them
         if (sf_name.compare("vina") == 0) {
             v.set_elec_weight(elec_weight);
+
             v.set_vina_weights(weight_gauss1, weight_gauss2, weight_repulsion, weight_hydrophobic,
                                weight_hydrogen, weight_glue, weight_rot);
         } else if (sf_name.compare("vinardo") == 0) {
             v.set_vinardo_weights(weight_vinardo_gauss1, weight_vinardo_repulsion,
                                   weight_vinardo_hydrophobic, weight_vinardo_hydrogen, weight_glue,
                                   weight_rot);
+        }
+
+        // Affinity rescoring needs receptor-ligand contacts, so similarity search cannot use
+        // it. In hybrid mode it works, but the total it is subtracted from already carries a
+        // shape-similarity contribution, so the combination mixes three quantities and the
+        // user is told rather than left to infer it.
+        if (vm.count("affinity_model")) {
+            if (similarity_searching) {
+                std::cerr << "ERROR: --affinity_model needs a receptor; it is unavailable in "
+                             "similarity search (no reference-ligand-only mode).\n";
+                exit(EXIT_FAILURE);
+            }
+            std::string aff_err;
+            if (!v.load_affinity_model(affinity_model_path, aff_err)) {
+                std::cerr << "ERROR: " << aff_err << "\n";
+                exit(EXIT_FAILURE);
+            }
+            v.set_affinity_weight(affinity_weight);
+            if (hybrid_mode)
+                std::cerr << "WARNING: --affinity_model in hybrid mode: the score it is "
+                             "subtracted from already includes a reference-ligand term, so "
+                             "the ranking mixes docking, shape similarity and affinity.\n";
+        } else if (rank_by == "affinity") {
+            std::cerr << "ERROR: --rank_by affinity needs --affinity_model.\n";
+            exit(EXIT_FAILURE);
         }
 
         if (vm.count("ligand")) {

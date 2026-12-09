@@ -20,6 +20,7 @@
 #include "parse_pdbqt.h"
 #include "file.h"
 #include "conf.h"
+#include "affinity.h"
 #include "model.h"
 #include "common.h"
 #include "cache.h"
@@ -94,6 +95,15 @@ public:
     // actives on net charge, so it is off unless asked for.
     void set_elec_weight(double w) { m_elec_weight = w; }
     double get_elec_weight() const { return m_elec_weight; }
+    // Affinity rescoring: a model trained on measured binding constants, applied to a docked
+    // pose. Needs a receptor, so it is unavailable in similarity search.
+    bool load_affinity_model(const std::string& path, std::string& error);
+    void set_affinity_weight(double w) { m_affinity_weight = w; }
+    double get_affinity_weight() const { return m_affinity_weight; }
+    bool has_affinity_model() const { return m_affinity.loaded(); }
+    // Predicted pAffinity for a docked pose, or 0 when no model is loaded. The pose's own
+    // docking total is the model's first feature, so it is passed in rather than recovered.
+    double affinity_for_pose(const model& m, double total) const;
     double electrostatic_energy(const model& m) const;
 
     void set_vina_weights(double weight_gauss1 = -0.035579, double weight_gauss2 = -0.005156,
@@ -265,6 +275,8 @@ public:
     bool similarity_searching;
     bool hybrid_mode;
     double m_elec_weight = 0.0;
+    double m_affinity_weight = 0.0;
+    affinity_model m_affinity;
     bool m_zero_guard;  // enable zero-guard in hybrid mode (default: true)
 
     std::vector<model> reference_ligand_models;  // multiple reference ligands
