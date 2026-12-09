@@ -314,3 +314,27 @@ UniDock‑Pro builds on the ideas and engineering of **AutoDock Vina** and the G
 Apache License 2.0; see `LICENSE`. UniDock-Pro+ is a modified version of UniDock-Pro, which
 derives from Uni-Dock and AutoDock Vina, both Apache-2.0. `NOTICE` records the upstream
 copyright holders and lists the modifications, as section 4(b) of the license requires.
+
+## Affinity rescoring
+
+`scripts/affinity_rescore.py` reranks a docking run by `score - w * predicted_affinity`, where
+the prediction comes from a network trained on 9665 crystallographic complexes labelled with
+binding constants measured for that ligand against that protein. No decoy appears anywhere in
+its training data, so it cannot have learned the construction of any particular decoy set.
+
+```
+python scripts/affinity_rescore.py --receptor receptor.pdbqt --poses out_dir
+```
+
+The default weight is 1.0, chosen before benchmarking because equal weighting needs no
+reference to a decoy set. It lies within 0.003 of the measured optimum over 102 DUD-E targets
+and is considerably more consistent than the tuned value.
+
+What to expect. On DUD-E (102 targets) mean BEDROC(80.5) rises from 0.207 to 0.269, improving
+91 targets at a paired t of +8.6. On an independently built decoy set (DEKOIS 2.0), over the
+17 proteins both benchmarks share, the same term gives +0.025 rather than +0.062, which is not
+individually significant at that sample size; about half the DUD-E gain is attributable to that
+benchmark's own decoy construction. Treat +0.025 as the defensible expectation and the DUD-E
+number as an upper bound.
+
+Requires numpy, torch, rdkit and scipy. The model is `models/affinity_v1.pt`.
