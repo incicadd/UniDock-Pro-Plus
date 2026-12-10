@@ -348,10 +348,11 @@ reference to a decoy set. It lies within 0.003 of the measured optimum over 102 
 and is considerably more consistent than the tuned value.
 
 What to expect. On DUD-E (102 targets) mean BEDROC(80.5) rises from 0.207 to 0.269, improving
-91 targets at a paired t of +8.6. On an independently built decoy set (DEKOIS 2.0), over the
-17 proteins both benchmarks share, the same term gives +0.025 rather than +0.062, which is not
-individually significant at that sample size; about half the DUD-E gain is attributable to that
-benchmark's own decoy construction. Treat +0.025 as the defensible expectation and the DUD-E
-number as an upper bound.
+91 targets at a paired t of +8.6. On an independently built decoy set (DEKOIS 2.0), with receptors prepared
+identically, the same term is worth +0.006 over 79 targets -- not distinguishable from zero --
+and -0.009 over the 16 targets whose proteins it was not trained on. Expect no benefit outside
+DUD-E. The gain appears to be a property of that benchmark's decoy construction rather than of
+the method, so treat the DUD-E figure as an upper bound that has not been reproduced
+anywhere else.
 
 Requires numpy, torch, rdkit and scipy. The model is `models/affinity_v1.pt`.
