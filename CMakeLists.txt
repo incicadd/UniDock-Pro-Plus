@@ -4,7 +4,7 @@ project(
   UniDock-Pro+
   VERSION 1.0.0
   DESCRIPTION "All-in-one Ultra-large screening toolkit (modified from UniDock-Pro)"
-  HOMEPAGE_URL "https://github.com/NiBoyang/UniDock-Pro"
+  HOMEPAGE_URL "https://github.com/incicadd/UniDock-Pro-Plus/"
   LANGUAGES CXX CUDA)
 set(VINA_BIN_NAME udpp)
 

@@ -1,6 +1,6 @@
 # UniDock-Pro+
 
-A modified version of [UniDock-Pro](https://github.com/NiBoyang/UniDock-Pro), which is itself built on AutoDock Vina. The binary is still `udp`.
+A modified version of [UniDock-Pro](https://github.com/NiBoyang/UniDock-Pro), which is itself built on AutoDock Vina. The binary is `udpp`.
 
 Changes from the original:
 
@@ -57,13 +57,13 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
 2. **Clone the repository**
 
    ```bash
-   git clone https://github.com/NiBoyang/UniDock-Pro.git
+   git clone https://github.com/incicadd/UniDock-Pro-Plus.git
    ```
 
 3. **Build with CMake**
 
    ```bash
-   cd UniDock-Pro
+   cd UniDock-Pro-Plus
    cmake -B build
    cmake --build build -j4
    ```
