@@ -615,7 +615,7 @@ int main(int argc, char* argv[]) {
     const std::string error_message
         = "\n\n\
 Please report bugs through the Issue Tracker on GitHub \n\
-(https://github.com/UniDock-Pro/UniDock-Pro/issues)., so\n\
+(https://github.com/incicadd/UniDock-Pro-Plus/issues), so\n\
 that this problem can be resolved. The reproducibility of the\n\
 error may be vital, so please remember to include the following in\n\
 your problem report:\n\
