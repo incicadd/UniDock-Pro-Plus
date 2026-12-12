@@ -604,11 +604,11 @@ int main(int argc, char* argv[]) {
     const std::string version_string = "UniDock-Pro+ " + git_version;
 
     const char* udp_logo = R"UDP(
- _   _     ____     _____ 
-| | | |   |  _ \   |  __ \ 
-| |_| |   | | | |  | |__) |
-|  _  |   | |_| |  |  ___/
-|_| |_|   |____/   |_|    
+ _   _     ____     _____      
+| | | |   |  _ \   |  __ \     |
+| | | |   | | | |  | |__) | +++++++
+| |_| |   | |_| |  |  ___/     |
+|_____|   |____/   |_|   
 
     U        D        P        +
 )UDP";
@@ -658,7 +658,7 @@ with a new scoring function, efficient optimization and        \n\
 multithreading, J. Comp. Chem. (2010)                         \n\
 DOI 10.1002/jcc.21334                                         \n\
 \n\
-Please refer to https://github.com/UniDock-Pro/UniDock-Pro/ for  \n\
+Please refer to https://github.com/incicadd/UniDock-Pro-Plus/ for \n\
 bug reporting, license agreements, and more information.      \n";
 
     try {
