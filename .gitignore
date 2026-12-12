@@ -3,3 +3,6 @@ profiling/
 *.patch
 archive/
 round1_patches/
+# Python bytecode
+__pycache__/
+*.pyc

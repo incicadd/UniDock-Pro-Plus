@@ -293,7 +293,7 @@ With multiple reference ligands (ensemble):
 From the repository’s `example/` directory:
 
 ```bash
-  ../build/udp \
+  ../build/udpp \
   --receptor ./receptor/rec.pdbqt \
   --reference_ligand ./ref_lig/xtal_lig.pdbqt \
   --ligand_index ligand_index.txt \

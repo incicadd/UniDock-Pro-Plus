@@ -892,7 +892,8 @@ bug reporting, license agreements, and more information.      \n";
             "affinity_model", value<std::string>(&affinity_model_path),
             "rescoring model trained on measured binding constants (see "
             "models/affinity_v1_native.txt); adds REMARK AFFINITY and REMARK TOTAL - W*AFF, "
-            "and enables --rank_by affinity. Needs a receptor, so it is unavailable in "
+            "and makes --rank_by affinity available, which must be passed to rank by it. "
+            "Needs a receptor, so it is unavailable in "
             "similarity search")(
             "affinity_weight", value<double>(&affinity_weight)->default_value(1.0),
             "weight on the predicted affinity, used by --rank_by affinity (default=1.0)")(
