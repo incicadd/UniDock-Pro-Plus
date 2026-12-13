@@ -434,8 +434,8 @@ See `example/README.md` for what each one measured.
 
 ## Acknowledgements
 
-UniDock‑Pro+ builds on the ideas and engineering of **AutoDock Vina**, the GPU‑accelerated
-**Uni‑Dock** project, and **UniDock‑Pro**. We thank their authors and contributors for the
+UniDock‑Pro+ builds on the ideas and engineering of **AutoDock Vina** and the GPU‑accelerated
+**Uni‑Dock** and **UniDock‑Pro** projects. We thank their authors and contributors for
 foundational work that enabled this fork.
 
 ## Citation
