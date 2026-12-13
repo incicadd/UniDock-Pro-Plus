@@ -1,0 +1,59 @@
+cff-version: 1.2.0
+title: UniDock-Pro+
+message: >-
+  If you use this software, please cite it together with the projects it builds on, listed
+  under references below.
+type: software
+authors:
+  - name: Actyon Discovery, Inc.
+    website: https://github.com/incicadd
+repository-code: https://github.com/incicadd/UniDock-Pro-Plus
+abstract: >-
+  An all-in-one GPU-accelerated virtual screening platform providing classical docking, ligand
+  similarity searching and hybrid docking in a single binary, with affinity and electrostatic
+  rescoring.
+keywords:
+  - virtual screening
+  - molecular docking
+  - GPU
+  - CUDA
+  - cheminformatics
+  - drug discovery
+license: Apache-2.0
+version: 1.0.0
+references:
+  - type: article
+    title: >-
+      UniDock-Pro
+    doi: 10.1021/acs.jcim.5c02587
+    authors:
+      - name: the UniDock-Pro authors
+  - type: article
+    title: >-
+      Uni-Dock: GPU-Accelerated Docking Enables Ultralarge Virtual Screening
+    doi: 10.1021/acs.jctc.2c01145
+    authors:
+      - name: the Uni-Dock authors
+  - type: article
+    title: >-
+      AutoDock Vina 1.2.0: New Docking Methods, Expanded Force Field, and Python Bindings
+    doi: 10.1021/acs.jcim.1c00203
+    authors:
+      - family-names: Eberhardt
+        given-names: Jerome
+      - family-names: Santos-Martins
+        given-names: Diogo
+      - family-names: Tillack
+        given-names: Andreas F.
+      - family-names: Forli
+        given-names: Stefano
+  - type: article
+    title: >-
+      AutoDock Vina: improving the speed and accuracy of docking with a new scoring function,
+      efficient optimization and multithreading
+    doi: 10.1002/jcc.21334
+    authors:
+      - family-names: Trott
+        given-names: Oleg
+      - family-names: Olson
+        given-names: Arthur J.

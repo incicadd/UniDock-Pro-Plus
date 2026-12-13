@@ -452,3 +452,27 @@ If you use UniDock‑Pro+ in academic work, please cite the papers of the projec
 Apache License 2.0; see `LICENSE`. UniDock‑Pro+ is a modified version of UniDock‑Pro, which
 derives from Uni‑Dock and AutoDock Vina, both Apache‑2.0. `NOTICE` records the upstream
 copyright holders and lists the modifications, as section 4(b) of the license requires.
+
+## Support and contributing
+
+Bug reports and feature requests go to the
+[issue tracker](https://github.com/incicadd/UniDock-Pro-Plus/issues). When reporting a problem,
+please include:
+
+* the exact error message
+* your version of the program (`udpp --version`)
+* the type of computer system you are running it on
+* all command line options, and the configuration file if one was used
+* the receptor, ligand and flexible side chain PDBQT files
+* the random seed, which the program prints when it starts
+
+Pull requests are not currently accepted. Bug reports and suggestions through the issue tracker
+are welcome.
+
+## Contact
+
+mn1 — mn1@actyondiscovery.com
+
+---
+
+Developed at Actyon Discovery, Inc.
