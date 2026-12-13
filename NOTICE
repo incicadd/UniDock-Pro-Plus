@@ -17,6 +17,9 @@ Uni-Dock and from AutoDock Vina.
 Modifications made in UniDock-Pro+ relative to UniDock-Pro, as required by
 section 4(b) of the License:
 
+  - affinity rescoring, selected with --affinity_model and --affinity_weight, with
+    --rank_by affinity: a network trained on crystallographic complexes carrying measured
+    binding constants, evaluated inside the program (src/lib/affinity.cpp, models/)
   - optional post-docking electrostatic rescoring, selected with --elec_weight,
     computed from the partial charges carried by the input pdbqt files
   - an experimental directional hydrogen-bond term, selected with the

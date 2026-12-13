@@ -1,34 +1,84 @@
-# UniDock-Pro+
+# UniDock‑Pro+
 
-A modified version of [UniDock-Pro](https://github.com/NiBoyang/UniDock-Pro), which is itself built on AutoDock Vina. The binary is `udpp`.
+UniDock‑Pro+ is an all‑in‑one GPU‑accelerated virtual screening platform. It provides classical
+docking, ligand similarity searching, and hybrid docking in a single binary.
 
-Changes from the original:
+> **Project lineage.** UniDock‑Pro+ is a fork of
+> [UniDock‑Pro](https://github.com/NiBoyang/UniDock-Pro)
+> ([DOI: 10.1021/acs.jcim.5c02587](https://pubs.acs.org/doi/full/10.1021/acs.jcim.5c02587)),
+> which in turn is a fork of [Uni‑Dock](https://github.com/dptech-corp/Uni-Dock)
+> ([DOI: 10.1021/acs.jctc.2c01145](https://doi.org/10.1021/acs.jctc.2c01145)), which itself is a
+> GPU‑accelerated version of AutoDock Vina.
 
-- `--elec_weight`: optional post-docking electrostatic rescoring. Reads the partial charges
-  in the input pdbqt files; `scripts/add_charges_pdbqt.py` fills them. Worth +19 targets of
-  1977 on pose selection (p = 0.027) and nothing on library enrichment.
-- `scripts/learned_rescore.py`: a learned pose ranker, +116 of 1977 over the program's own
-  choice, closing 23% of the gap to what the search actually reaches.
-- A directional hydrogen-bond term behind `UDP_HB_WEIGHT`, off by default.
-- Correctness and performance fixes to the CUDA kernel: uninitialised scratch buffers, a
-  missing tile synchronisation in the BFGS warp routine, overlapped pair-table copy-back,
-  and a selectable tile width.
+The binary is `udpp`.
 
-The evidence behind the scoring changes is in a companion benchmark of very-high-quality
-PDB complexes; the short version is that the search reaches a near-native pose far more
-often than the scoring function selects one.
+---
 
+## What is New and Improved Relative to UniDock‑Pro
 
+### New scoring options
 
-**UniDock‑Pro** is an all‑in‑one **GPU‑accelerated** virtual screening platform. It provides **classical docking**, **ligand similarity searching**, and **hybrid docking** in a single binary.
+* **`--affinity_model`** — reranks ligands by `total - w * predicted_affinity`, where the
+  prediction comes from a network trained on 9,665 crystallographic complexes carrying a binding
+  constant measured for that ligand against that protein. No decoy appears anywhere in its
+  training data. Computed inside the binary, so no second step and no Python; it costs about 1%
+  of run time. Ships as `models/affinity_v1_native.txt`.
+* **`--elec_weight`** — post‑docking electrostatic rescoring, computed from the partial charges
+  in the input PDBQT files. The Vina hydrogen‑bond term is distance‑only and charge‑blind, so a
+  salt bridge and a neutral hydrogen bond score alike; this term distinguishes them.
+  `scripts/add_charges_pdbqt.py` writes charges into files that lack them.
+* **A directional hydrogen‑bond term** behind the `UDP_HB_WEIGHT` environment variable, off by
+  default. Experimental.
 
-> **Project lineage.** UniDock‑Pro is a fork of **[Uni‑Dock](https://github.com/dptech-corp/Uni-Dock/)**, which is a GPU-accelerated version of **[AutoDock-Vina](https://github.com/ccsb-scripps/AutoDock-Vina)**. Please also see the Uni‑Dock publication: **DOI: 10.1021/acs.jctc.2c01145**.
+### Correctness and performance fixes to the CUDA path
 
-## Citation & Preprint
+* Uninitialised scratch buffers are cleared, and a missing tile synchronisation in the BFGS warp
+  routine is added.
+* The pair‑table copy‑back is overlapped, device allocations are pooled, and the tile width is
+  selectable.
 
-If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper above and our JCIM paper:
+### Supporting scripts
 
-* **UniDock‑Pro:** https://pubs.acs.org/doi/full/10.1021/acs.jcim.5c02587
+* `scripts/learned_rescore.py` — a learned pose ranker, worth 116 more near‑native poses of
+  1,977 over the program's own choice, closing 23% of the gap to what the search actually
+  reaches.
+* `scripts/add_charges_pdbqt.py` — writes partial charges into the charge column of a PDBQT
+  file, for use with `--elec_weight`.
+* `scripts/affinity_rescore.py` — the affinity model applied from outside the program, to poses
+  already on disk.
+
+### Measured guidance for the inherited modes
+
+Classical docking, ligand similarity searching and hybrid docking all come from UniDock‑Pro.
+What is new is that they have been measured against each other on two independent benchmarks,
+so there is now an evidence‑based answer to which one to use.
+
+| mode | DUD-E, 102 targets | DEKOIS 2.0, 78 targets |
+|---|---|---|
+| classical docking | 0.207 | 0.127 |
+| ligand similarity searching | 0.411 | — |
+| **hybrid docking** | **0.444** (better on 92, t = 10.7) | **0.268** (better on 57, t = 5.7) |
+
+Mean BEDROC(80.5), an early‑recognition measure. **Hybrid docking is much the strongest mode**,
+and it is the only change in this work that kept most of its advantage on a second, independently
+constructed benchmark. Note that similarity searching alone reaches 0.411 of hybrid's 0.444, so
+most of the gain is the ligand‑based term; use a reference ligand from a different chemical
+series than your candidates if you want the docking to carry its own weight.
+
+### One preparation detail that matters more than any scoring change
+
+**Receptors need their polar hydrogens.** A receptor prepared without them has no
+hydrogen‑bond donors at all, and every nitrogen and oxygen types as acceptor‑only. In our
+testing this single defect cost more accuracy than every scoring improvement here put together:
+near‑native pose selection over 1,977 complexes fell from 49.0% to 38.7%. If you prepare
+receptors with Open Babel, `-h` is not optional.
+
+### What not to expect
+
+The affinity model gains +0.062 on DUD-E but retains only +0.006 of that on DEKOIS 2.0, and adds
+nothing at all on top of hybrid docking (+0.000 at w = 1). Electrostatic rescoring improves pose
+selection by 18 complexes of 1,977 and is worth −0.001 on enrichment, i.e. nothing. Both are
+documented here with their measured limits rather than their best numbers.
 
 ---
 
@@ -36,7 +86,7 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
 
 1. **Install dependencies**
 
-   * **CUDA Toolkit ≥ 11.8** — follow NVIDIA’s [installation guide](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html).
+   * **CUDA Toolkit ≥ 11.8** — follow NVIDIA's [installation guide](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html).
    * **CMake ≥ 3.16**
    * **C++ compiler** (must be [compatible with NVCC](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html#host-compiler-support-policy); `g++` works in most cases)
    * **Boost ≥ 1.72**
@@ -71,20 +121,21 @@ If you use UniDock‑Pro in academic work, please cite the Uni‑Dock paper abov
    With **CUDA 13 or newer**, add `-DCMAKE_CUDA_STANDARD=17` to the `cmake -B build` command (CUDA 13 requires C++17 for device code).
    To build only for your own GPU, add e.g. `-DCMAKE_CUDA_ARCHITECTURES=120` (RTX 50 series); this shortens compile time.
 
-The main binary `udp` will be generated under `build/`.
+The main binary `udpp` will be generated under `build/`.
 
 ---
 
 ## Usage
 
-Run `./udp --help` for the full set of options. Minimal, reproducible examples are shown below.
+Run `./udpp --help` for the full set of options, or `--help_advanced` for all of them. Minimal,
+reproducible examples are shown below, and `example/` holds eight runnable scripts.
 
 > **Always set `--search_mode`** to one of `fast`, `balance`, or `detail` (exhaustiveness 128 / 384 / 512 with 20 / 40 / 40 search steps).
 > For batch inputs, leaving it unset (and not giving `--exhaustiveness`) falls back to `balance`. For single-ligand docking (`--ligand`) there is no fallback: unset gives exhaustiveness 8 with heuristic step counts, which is not a tested configuration.
 
 ### Input expectations
 
-* **Receptor:** `.pdbqt`
+* **Receptor:** `.pdbqt`, **with polar hydrogens** (see above).
 * **Ligands (batch):** Three batch input methods are supported:
   * A text file (`--ligand_index`) listing `.pdbqt` paths, one per line (paths must not contain spaces)
   * A directory (`--ligand_dir`) containing `.pdbqt` files (not searched recursively)
@@ -99,12 +150,14 @@ Run `./udp --help` for the full set of options. Minimal, reproducible examples a
 * **Search box:** `--center_{x,y,z}` and `--size_{x,y,z}` in Å
 * **Output directory:** `--dir <path>`, required for batch inputs (created if missing). Each ligand's poses are written to `<dir>/<ligand name>_out.pdbqt`.
 
+---
+
 ### Classical docking
 
 A single ligand:
 
 ```bash
-./udp \
+./udpp \
   --receptor rec.pdbqt \
   --ligand lig.pdbqt \
   --center_x 0 --center_y 0 --center_z 0 \
@@ -116,7 +169,7 @@ A single ligand:
 Using a ligand index file:
 
 ```bash
-./udp \
+./udpp \
   --receptor rec.pdbqt \
   --ligand_index ligand_index.txt \
   --center_x 0 --center_y 0 --center_z 0 \
@@ -128,7 +181,7 @@ Using a ligand index file:
 Using a ligand directory:
 
 ```bash
-./udp \
+./udpp \
   --receptor rec.pdbqt \
   --ligand_dir ./ligands/ \
   --center_x 0 --center_y 0 --center_z 0 \
@@ -137,10 +190,76 @@ Using a ligand directory:
   --dir ./results
 ```
 
-Using a ligand archive (read directly, nothing is extracted to disk):
+### Ligand similarity searching
+
+> **Important:** the grid box must contain the reference ligand(s). Only the part of a reference inside the box shapes the similarity map, so a reference that lies outside it leaves the map empty and every `INTER` score 0. The box in the examples below is centred at the origin, which assumes reference ligands whose own coordinates are centred there; for a ligand taken from a crystal structure, either centre the box on it (`--center_x/y/z` at its centroid) or translate it to the origin. udpp stops with the needed `--center_x/y/z` if a reference lies entirely outside the box, and warns if only part of it does.
+
+With a single reference ligand:
 
 ```bash
-./udp \
+./udpp \
+  --reference_ligand ref.pdbqt \
+  --ligand_index ligand_index.txt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode fast \
+  --dir ./results
+```
+
+With multiple reference ligands (ensemble):
+
+```bash
+./udpp \
+  --reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt \
+  --ligand_index ligand_index.txt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode fast \
+  --dir ./results
+```
+
+### Hybrid docking
+
+The strongest mode; see the table above.
+
+> **Important:** In **hybrid mode**, the `--reference_ligand` **must be provided in its co‑crystallized pose with the specified receptor**.
+
+With a single reference ligand:
+
+```bash
+./udpp \
+  --receptor rec.pdbqt \
+  --reference_ligand ref.pdbqt \
+  --ligand_index ligand_index.txt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode detail \
+  --dir ./results
+```
+
+With multiple reference ligands (ensemble):
+
+```bash
+./udpp \
+  --receptor rec.pdbqt \
+  --reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt \
+  --ligand_index ligand_index.txt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode detail \
+  --dir ./results
+```
+
+Each output pose carries `REMARK REFLIG_CONTRIB`, the reference‑ligand part of its score, so the
+docking and similarity components can be separated afterwards.
+
+### Screening from a ligand archive
+
+A library of a million PDBQT files is painful for most filesystems. `--ligand_archive` streams
+ligands straight out of an archive; nothing is extracted to disk.
+
+```bash
+./udpp \
   --receptor rec.pdbqt \
   --ligand_archive ligands.tar.gz \
   --center_x 0 --center_y 0 --center_z 0 \
@@ -149,13 +268,69 @@ Using a ligand archive (read directly, nothing is extracted to disk):
   --dir ./results
 ```
 
-Notes on `--ligand_archive`:
-
 * Only regular members ending in `.pdbqt` are used; folders inside the archive are allowed.
 * Output names are built from the member path with `/` replaced by `__`, e.g. `set1/lig7.pdbqt` → `results/set1__lig7_out.pdbqt`. With several archives, the archive file name is prefixed as well (`ligands.tar.gz__set1__lig7_out.pdbqt`).
-* Several archives can be given (space-separated); `-` reads an archive from stdin, e.g. `zstd -dc lib.tar.zst | ./udp ... --ligand_archive -`.
+* Several archives can be given (space-separated); `-` reads an archive from stdin, e.g. `zstd -dc lib.tar.zst | ./udpp ... --ligand_archive -`.
 * Ligands are processed in archive order, in sets of up to 1,000,000 ligands, so arbitrarily large archives can be screened.
 * A corrupt or truncated archive stops the run with an `Archive error:` message. Results for sets of ligands that were already docked remain in `--dir`.
+
+Docking flexible ligands from an archive also outperformed pre‑expanding conformers in our
+testing — BEDROC 0.170 against 0.133 for rigid docking of pre‑generated conformers, at an
+eighteenth of the storage.
+
+### Reranking with the affinity model
+
+```bash
+./udpp \
+  --receptor rec.pdbqt \
+  --ligand_archive ligands.tar.gz \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode balance \
+  --affinity_model models/affinity_v1_native.txt \
+  --affinity_weight 1.0 \
+  --rank_by affinity \
+  --top_n 1000 \
+  --dir ./results
+```
+
+`--affinity_model` adds `REMARK AFFINITY` and `REMARK TOTAL - W*AFF` to every pose. It only makes
+the combined ranking **available**: pass `--rank_by affinity` as well for `--top_n` and
+`--cutoff_score` to use it, so the kept set is the N best after rescoring rather than before.
+It needs a receptor, so it is unavailable in similarity searching, and it prints a warning in
+hybrid mode, where the score it is subtracted from already carries a reference‑ligand term.
+
+The default weight of 1.0 was chosen before benchmarking, because equal weighting needs no
+reference to a decoy set. It lies within 0.003 of the measured optimum over 102 DUD-E targets and
+is considerably more consistent than the tuned value.
+
+**What to expect.** On DUD-E, mean BEDROC(80.5) rises from 0.207 to 0.269, improving 91 of 102
+targets. On the independently built DEKOIS 2.0, with receptors prepared identically, the same
+term is worth +0.006 over 78 targets — not distinguishable from zero — and −0.009 over the 16
+targets whose proteins it was not trained on. Combined with hybrid docking it adds +0.000.
+Treat the DUD-E figure as an upper bound that has not been reproduced elsewhere.
+
+Overhead is about 1% of run time (measured over 21,209 ligands, `--search_mode fast`).
+
+### Electrostatic rescoring
+
+```bash
+python scripts/add_charges_pdbqt.py receptor rec.pdbqt     # edits in place
+
+./udpp \
+  --receptor rec.pdbqt \
+  --ligand_index ligand_index.txt \
+  --center_x 0 --center_y 0 --center_z 0 \
+  --size_x 20 --size_y 20 --size_z 20 \
+  --search_mode balance \
+  --elec_weight 0.25 \
+  --dir ./results
+```
+
+Both receptor and ligands need real partial charges; Gasteiger charges from a preparation tool
+work, or `scripts/add_charges_pdbqt.py` writes them in. A weight near 0.25 was the best of those
+tried. This improves **pose selection** (18 more near‑native poses of 1,977) and does nothing for
+enrichment.
 
 ### Keeping only the top hits, or hits below a score cutoff
 
@@ -169,7 +344,7 @@ For large screens, `--top_n N` keeps output files only for the N best-scoring li
 
 * Unlike `--top_n`, the cutoff does not depend on the other ligands in the run, so a library split over several runs gives the same hits as one run over the whole library.
 * With both options, only ligands below the cutoff compete for the top N.
-* At the end of the run, udp prints how many docked ligands scored below the cutoff.
+* At the end of the run, udpp prints how many docked ligands scored below the cutoff.
 
 Each pose in an output file has these score lines:
 
@@ -210,7 +385,7 @@ Each output file holds up to `--num_modes` binding modes (default 9), best first
 python scripts/udp_results_to_sdf.py ./results_chunk01 ./results_chunk02 -o hits.sdf
 ```
 
-Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 `VINA RESULT` score), `INTER`, `INTRA`, `INTER_PER_HEAVY_ATOM` (mode‑1 values of the `REMARK` lines described above), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). Every other `REMARK <NAME>: <value>` line in the ligand's PDBQT file, such as a `REMARK ID:   XYZ123` line added at ligand preparation (udp copies the input `REMARK` lines into its output), becomes one more property `<NAME>`; udp's own score lines, Meeko's `REMARK Flexibility Score:` and names that clash with the properties above are skipped. For files written before udp printed `REMARK INTER PER HEAVY ATOM`, `INTER_PER_HEAVY_ATOM` is computed from the printed `INTER` and the heavy atom count, which can differ from udp's value in the last digit. Records are sorted by `UNIDOCK_SCORE`, or by `INTER` or `INTER_PER_HEAVY_ATOM` with `--sort_by inter` or `--sort_by inter_per_heavy_atom` (the names of udp's `--rank_by`). If a `STRUCTURE_ID` occurs in several directories, only its best record by that score is kept. Files that cannot be converted are reported and skipped. `--smiles kekule` writes the `SMILES` property in Kekulé form (explicit single/double bonds) instead of the aromatic SMILES from the PDBQT files (`--smiles aromatic`, the default). `-j N` sets the number of worker processes (default: all CPUs).
+Each record is named by `STRUCTURE_ID` (the file name without `_out.pdbqt`) and has the properties `STRUCTURE_ID`, `SMILES`, `UNIDOCK_SCORE` (mode‑1 `VINA RESULT` score), `INTER`, `INTRA`, `INTER_PER_HEAVY_ATOM` (mode‑1 values of the `REMARK` lines described above), `MW` (average molecular weight) and `NUM_ROT_BONDS` (RDKit rotatable bonds). Every other `REMARK <NAME>: <value>` line in the ligand's PDBQT file, such as a `REMARK ID:   XYZ123` line added at ligand preparation (udpp copies the input `REMARK` lines into its output), becomes one more property `<NAME>`; udpp's own score lines, Meeko's `REMARK Flexibility Score:` and names that clash with the properties above are skipped. Records are sorted by `UNIDOCK_SCORE`, or by `INTER` or `INTER_PER_HEAVY_ATOM` with `--sort_by inter` or `--sort_by inter_per_heavy_atom` (the names of udpp's `--rank_by`). If a `STRUCTURE_ID` occurs in several directories, only its best record by that score is kept. Files that cannot be converted are reported and skipped. `--smiles kekule` writes the `SMILES` property in Kekulé form (explicit single/double bonds) instead of the aromatic SMILES from the PDBQT files (`--smiles aromatic`, the default). `-j N` sets the number of worker processes (default: all CPUs).
 
 ### Progress and resuming
 
@@ -225,134 +400,55 @@ The counts are right-aligned to the width of the set size, and the time is the w
 
 ### Performance and GPU memory
 
-* udp docks ligands in batches sized to fill the GPU: by default each batch uses up to 95% of the GPU memory that is free when the run starts.
-* `--max_gpu_memory <MiB>` caps the memory used for batches, e.g. `--max_gpu_memory 8000` to leave room for other GPU jobs. Values above the free memory are capped with a warning. udp prints `Using up to N MiB of GPU memory for docking batches` at the start of a run.
-* For the best throughput, run **one udp process per GPU** with all GPU memory. Running several udp processes on the same GPU is slower, because batches get smaller and each process repeats the setup work.
+* udpp docks ligands in batches sized to fill the GPU: by default each batch uses up to 95% of the GPU memory that is free when the run starts.
+* `--max_gpu_memory <MiB>` caps the memory used for batches, e.g. `--max_gpu_memory 8000` to leave room for other GPU jobs. Values above the free memory are capped with a warning. udpp prints `Using up to N MiB of GPU memory for docking batches` at the start of a run.
+* For the best throughput, run **one udpp process per GPU** with all GPU memory. Running several udpp processes on the same GPU is slower, because batches get smaller and each process repeats the setup work.
 * CPU-side work (ligand parsing and setup, pose refinement and rescoring) uses all CPU cores via OpenMP. Use `OMP_NUM_THREADS=<n>` to limit the number of threads.
 
-### Ligand similarity searching
+---
 
-> **Important:** the grid box must contain the reference ligand(s). Only the part of a reference inside the box shapes the similarity map, so a reference that lies outside it leaves the map empty and every `INTER` score 0. The box in the examples below is centred at the origin, which assumes reference ligands whose own coordinates are centred there; for a ligand taken from a crystal structure, either centre the box on it (`--center_x/y/z` at its centroid) or translate it to the origin. udp stops with the needed `--center_x/y/z` if a reference lies entirely outside the box, and warns if only part of it does.
+## Worked examples
 
-With a single reference ligand:
-
-```bash
-./udp \
-  --reference_ligand ref.pdbqt \
-  --ligand_index ligand_index.txt \
-  --center_x 0 --center_y 0 --center_z 0 \
-  --size_x 20 --size_y 20 --size_z 20 \
-  --search_mode fast \
-  --dir ./results
-```
-
-With multiple reference ligands (ensemble):
+`example/` holds eight runnable scripts against an included receptor and eight ligands, one per
+capability, each stating what it is worth on the benchmarks. Run any of them from that directory:
 
 ```bash
-./udp \
-  --reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt \
-  --ligand_index ligand_index.txt \
-  --center_x 0 --center_y 0 --center_z 0 \
-  --size_x 20 --size_y 20 --size_z 20 \
-  --search_mode fast \
-  --dir ./results
+cd example
+./03_hybrid_mode.sh          # the strongest mode
 ```
 
-### Hybrid docking
+| script | shows |
+|---|---|
+| `01_pure_docking.sh` | classical docking, the baseline |
+| `02_similarity_search.sh` | reference ligand only, no receptor |
+| `03_hybrid_mode.sh` | receptor and reference ligand together |
+| `04_top_hits.sh` | `--top_n`, flat disk use on large screens |
+| `05_affinity_rescoring.sh` | `--affinity_model` and `--rank_by affinity` |
+| `06_electrostatics.sh` | `--elec_weight` with charges written in |
+| `07_ligand_archive.sh` | screening straight out of a `.tar.gz` |
+| `08_results_to_sdf.sh` | collecting the poses into one SDF |
 
-> **Important:** In **hybrid mode**, the `--reference_ligand` **must be provided in its co‑crystallized pose with the specified receptor**.
-
-With a single reference ligand:
-
-```bash
-./udp \
-  --receptor rec.pdbqt \
-  --reference_ligand ref.pdbqt \
-  --ligand_index ligand_index.txt \
-  --center_x 0 --center_y 0 --center_z 0 \
-  --size_x 20 --size_y 20 --size_z 20 \
-  --search_mode detail \
-  --dir ./results
-```
-
-With multiple reference ligands (ensemble):
-
-```bash
-./udp \
-  --receptor rec.pdbqt \
-  --reference_ligand ref1.pdbqt ref2.pdbqt ref3.pdbqt \
-  --ligand_index ligand_index.txt \
-  --center_x 0 --center_y 0 --center_z 0 \
-  --size_x 20 --size_y 20 --size_z 20 \
-  --search_mode detail \
-  --dir ./results
-```
-
-### Worked example (from the `example/` folder)
-
-From the repository’s `example/` directory:
-
-```bash
-  ../build/udpp \
-  --receptor ./receptor/rec.pdbqt \
-  --reference_ligand ./ref_lig/xtal_lig.pdbqt \
-  --ligand_index ligand_index.txt \
-  --center_x 32.790 --center_y 38.342 --center_z 58.486 \
-  --size_x 28 --size_y 28 --size_z 28 \
-  --search_mode balance \
-  --dir ./results
-```
+See `example/README.md` for what each one measured.
 
 ---
 
 ## Acknowledgements
 
-UniDock‑Pro builds on the ideas and engineering of **AutoDock Vina** and the GPU‑accelerated **Uni‑Dock** project. We thank their authors and contributors for foundational work that enabled this fork.
+UniDock‑Pro+ builds on the ideas and engineering of **AutoDock Vina**, the GPU‑accelerated
+**Uni‑Dock** project, and **UniDock‑Pro**. We thank their authors and contributors for the
+foundational work that enabled this fork.
+
+## Citation
+
+If you use UniDock‑Pro+ in academic work, please cite the papers of the projects it builds on:
+
+* **UniDock‑Pro:** [10.1021/acs.jcim.5c02587](https://pubs.acs.org/doi/full/10.1021/acs.jcim.5c02587)
+* **Uni‑Dock:** [10.1021/acs.jctc.2c01145](https://doi.org/10.1021/acs.jctc.2c01145)
+* **AutoDock Vina 1.2.0:** [10.1021/acs.jcim.1c00203](https://doi.org/10.1021/acs.jcim.1c00203)
+* **AutoDock Vina:** [10.1002/jcc.21334](https://doi.org/10.1002/jcc.21334)
 
 ## License
 
-Apache License 2.0; see `LICENSE`. UniDock-Pro+ is a modified version of UniDock-Pro, which
-derives from Uni-Dock and AutoDock Vina, both Apache-2.0. `NOTICE` records the upstream
+Apache License 2.0; see `LICENSE`. UniDock‑Pro+ is a modified version of UniDock‑Pro, which
+derives from Uni‑Dock and AutoDock Vina, both Apache‑2.0. `NOTICE` records the upstream
 copyright holders and lists the modifications, as section 4(b) of the license requires.
-
-## Affinity rescoring
-
-`scripts/affinity_rescore.py` reranks a docking run by `score - w * predicted_affinity`, where
-the prediction comes from a network trained on 9665 crystallographic complexes labelled with
-binding constants measured for that ligand against that protein. No decoy appears anywhere in
-its training data, so it cannot have learned the construction of any particular decoy set.
-
-Built in, so no second step and no Python:
-
-```
-udpp --receptor rec.pdbqt --gpu_batch ligands.tar.gz --center_x ... \
-     --affinity_model models/affinity_v1_native.txt --affinity_weight 1.0 \
-     --rank_by affinity --top_n 1000 --dir out
-```
-
-`--affinity_model` adds `REMARK AFFINITY` and `REMARK TOTAL - W*AFF` to every pose.
-`--rank_by affinity` makes `--top_n` and `--cutoff_score` use the combined score, so the kept
-set is the N best after rescoring rather than the N best before it. It needs a receptor, so it
-is unavailable in similarity search and prints a warning in hybrid mode, where the score it is
-subtracted from already carries a reference-ligand term.
-
-`scripts/affinity_rescore.py` does the same from outside the program, for poses already on
-disk, and needs numpy, torch, rdkit and scipy:
-
-```
-python scripts/affinity_rescore.py --receptor receptor.pdbqt --poses out_dir
-```
-
-The default weight is 1.0, chosen before benchmarking because equal weighting needs no
-reference to a decoy set. It lies within 0.003 of the measured optimum over 102 DUD-E targets
-and is considerably more consistent than the tuned value.
-
-What to expect. On DUD-E (102 targets) mean BEDROC(80.5) rises from 0.207 to 0.269, improving
-91 targets at a paired t of +8.6. On an independently built decoy set (DEKOIS 2.0), with receptors prepared
-identically, the same term is worth +0.006 over 79 targets -- not distinguishable from zero --
-and -0.009 over the 16 targets whose proteins it was not trained on. Expect no benefit outside
-DUD-E. The gain appears to be a property of that benchmark's decoy construction rather than of
-the method, so treat the DUD-E figure as an upper bound that has not been reproduced
-anywhere else.
-
-Requires numpy, torch, rdkit and scipy. The model is `models/affinity_v1.pt`.
