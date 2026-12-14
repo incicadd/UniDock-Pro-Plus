@@ -373,7 +373,7 @@ REMARK INTRA:            -0.315
 REMARK INTER PER HEAVY ATOM:    -1.126
 ```
 
-One such block is written per reference ligand, giving the score a ligand reaches against its own map as a reference point for the hit scores. No pose files are written for these runs, the output directory holds only the library ligands, and the self-docked references take part in neither `--cutoff_score` nor `--top_n`. With several references the map is the combination of all of them, so each one scores lower than it would on its own.
+One such block is written per reference ligand, giving the score a ligand reaches against its own map as a reference point for the hit scores. Ligands prepared with Meeko also carry a `REMARK SMILES` line, which is copied through to the output and is what `scripts/udp_results_to_sdf.py` uses to restore bond orders. No pose files are written for these runs, the output directory holds only the library ligands, and the self-docked references take part in neither `--cutoff_score` nor `--top_n`. With several references the map is the combination of all of them, so each one scores lower than it would on its own.
 
 Each output file holds up to `--num_modes` binding modes (default 9), best first; the second and third `REMARK VINA RESULT` columns are RMSDs from mode 1. With several `--reference_ligand` files, the references are combined into one similarity map, so each ligand is still docked once and gets one set of modes. `--pick_highest_score` writes only mode 1 to each file. Unlike `--num_modes 1`, it does not change the search, so mode 1 and its score are the same as without the option.
 
